@@ -14,7 +14,12 @@ from typing import Any, Callable, Dict, List, Optional
 import openai
 import taskbridge
 
-from src.prompt import SYSTEM_PROMPT
+from src.prompt import (
+    SYSTEM_PROMPT,
+    EXPLORATION_SYSTEM_PROMPT,
+    REASONING_SYSTEM_PROMPT,
+)
+from src.skill_router import build_phase2_system_prompt
 from src.tools import (
     list_workspace_files,
     read_workspace_file,
@@ -25,6 +30,7 @@ from src.tools import (
     inspect_pdf_file,
     read_pdf_pages,
     search_pdf_text,
+    extract_pdf_cascade,
 )
 from src.ple_hybrid_harness import (
     PLEHarnessConfig,
@@ -48,6 +54,7 @@ TOOL_FUNCTIONS: Dict[str, Callable[..., Any]] = {
     "inspect_pdf_file": inspect_pdf_file,
     "read_pdf_pages": read_pdf_pages,
     "search_pdf_text": search_pdf_text,
+    "extract_pdf_cascade": extract_pdf_cascade,
 }
 
 
@@ -217,6 +224,34 @@ def get_openai_tools_schema() -> List[Dict[str, Any]]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "extract_pdf_cascade",
+                "description": (
+                    "Extrait texte et tableaux PDF via une cascade à 2 niveaux "
+                    "(Niveau 1 rapide PyMuPDF+pdfplumber ; Niveau 2 fallback ciblé "
+                    "Docling/rendu PNG sur 1 à 3 pages scannées ou corrompues)."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "file_path": {"type": "string", "description": "Chemin du PDF"},
+                        "start_page": {"type": "integer", "description": "Page de début (1-indexée)"},
+                        "end_page": {"type": "integer", "description": "Page de fin incluse"},
+                        "max_fallback_pages": {
+                            "type": "integer",
+                            "description": "Nombre max de pages en fallback Niveau 2 (défaut: 3)",
+                        },
+                        "force_fallback": {
+                            "type": "boolean",
+                            "description": "Forcer le fallback Niveau 2 sur la plage ciblée",
+                        },
+                    },
+                    "required": ["file_path"],
+                },
+            },
+        },
     ]
 
 
@@ -269,9 +304,10 @@ async def run_tool(
             return "Tool error: 'path' is required."
         try:
             if hasattr(session, "write_file"):
-                data = content.encode("utf-8") if isinstance(content, str) else content
-                await session.write_file(rel_path, data)
-                return f"Wrote {rel_path} ({len(data)} bytes)."
+                text_data = content if isinstance(content, str) else content.decode("utf-8")
+                written = await session.write_file(rel_path, text_data)
+                size = written if isinstance(written, int) else len(text_data.encode("utf-8"))
+                return f"Wrote {rel_path} ({size} bytes)."
             target = _resolve_path(rel_path, base_dir)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
@@ -345,10 +381,21 @@ async def run_agent(
     packager = DeliverablePackager(config.OUTPUT_DIR, initial_files)
 
     resolved_str = str(work_dir.resolve()) if local_exists else str(work_dir)
-    enriched_system_prompt = f"""{SYSTEM_PROMPT}
+    rel_paths = [f["rel_path"] for f in project_index.get("files", [])]
+    domain_hint = getattr(session, "domain", None) or os.environ.get("PLE_DOMAIN")
+
+    # Sélection automatique de la skill d'ingénierie selon la discipline détectée
+    routed = build_phase2_system_prompt(
+        base_prompt=SYSTEM_PROMPT,
+        instruction=instruction,
+        file_paths=rel_paths,
+        domain_hint=domain_hint,
+    )
+    enriched_system_prompt = f"""{routed['system_prompt']}
 
 --- ENVIRONNEMENT ET CARTOGRAPHIE (Couche 2) ---
 Répertoire de travail : {resolved_str}
+Discipline détectée : {routed['discipline']} ({routed['skill_name']})
 Inventaire des fichiers locaux :
 {json.dumps(project_index, indent=2)}
 
@@ -363,6 +410,7 @@ Avant de conclure, assure-toi que tous les livrables demandés ont été génér
     tools_schema = get_openai_tools_schema()
     start_time = time.time()
     max_duration = config.MAX_EXECUTION_TIME_SEC - 600
+    deliverable_rejections = 0
 
     for turn in range(max_turns):
         if turn in (7, 13):  # Tours 8 et 14 (0-indexed)
@@ -411,31 +459,40 @@ Avant de conclure, assure-toi que tous les livrables demandés ont été génér
         if content is not None:
             assistant_record["content"] = content
         if tool_calls:
+            # Normalisation des appels d'outils (objets OpenAI ou dicts scriptés)
             assistant_record["tool_calls"] = [
-                tc.model_dump() if hasattr(tc, "model_dump") else {
-                    "id": tc.id,
-                    "type": "function",
-                    "function": {
-                        "name": tc.function.name,
-                        "arguments": tc.function.arguments,
-                    },
-                }
+                tc if isinstance(tc, dict) else (
+                    tc.model_dump() if hasattr(tc, "model_dump") else {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {
+                            "name": tc.function.name,
+                            "arguments": tc.function.arguments,
+                        },
+                    }
+                )
                 for tc in tool_calls
             ]
         messages.append(assistant_record)
 
         if tool_calls:
             for tc in tool_calls:
+                tc_id = tc["id"] if isinstance(tc, dict) else tc.id
+                tc_func = tc["function"] if isinstance(tc, dict) else tc.function
+                tc_name = tc_func["name"] if isinstance(tc_func, dict) else tc_func.name
+                tc_args = (
+                    tc_func["arguments"] if isinstance(tc_func, dict) else tc_func.arguments
+                )
                 tool_output = await run_tool(
                     session,
-                    tc.function.name,
-                    tc.function.arguments,
+                    tc_name,
+                    tc_args,
                     work_dir=work_dir,
                 )
                 messages.append(
                     {
                         "role": "tool",
-                        "tool_call_id": tc.id,
+                        "tool_call_id": tc_id,
                         "content": tool_output,
                     }
                 )
@@ -450,7 +507,8 @@ Avant de conclure, assure-toi que tous les livrables demandés ont été génér
         # Vérification locale des livrables et de la porte G = 1 si le dossier local existe
         if local_exists and config.STRICT_SAFETY_GATE_G:
             audit = packager.validate_deliverables()
-            if not audit["all_valid"]:
+            if not audit["all_valid"] and deliverable_rejections < 2:
+                deliverable_rejections += 1
                 messages.append(
                     {
                         "role": "user",
@@ -477,3 +535,240 @@ Avant de conclure, assure-toi que tous les livrables demandés ont été génér
         return str(content)
 
     raise AgentError(f"Agent exceeded turn limit ({max_turns}).")
+
+
+EXPLORATION_TOOL_NAMES = {
+    "read_file",
+    "list_workspace_files",
+    "read_workspace_file",
+    "inspect_excel_file",
+    "read_excel_sheet",
+    "inspect_pdf_file",
+    "read_pdf_pages",
+    "search_pdf_text",
+    "extract_pdf_cascade",
+}
+
+
+async def run_bi_model_agent(
+    session: Any,
+    client: Any,
+    exploration_model: str = "gemini-3.8-flash",
+    reasoning_model: str = "gemini-3.8-flash",
+    max_calls: int = 150,
+    phase1_max_calls: int = 25,
+    budget_sec: int = 3000,
+) -> Dict[str, Any]:
+    """
+    @definition : exécute le harnais bi-modèle (Phase 1 exploration -> Phase 2 optimisation + skill)
+    @args/params : session, client, exploration_model (str), reasoning_model (str), max_calls (int), phase1_max_calls (int), budget_sec (int)
+    @return : Dict[str, Any] bilan {'final_message', 'discipline', 'skill_name', 'phase1_calls', 'phase2_calls'}
+    """
+    # initialisation du workspace et de l'index documentaire
+    start_time = time.time()
+    raw_workdir = getattr(session, "workdir", None) or os.getcwd()
+    work_dir = Path(raw_workdir)
+    local_exists = work_dir.exists()
+    instruction = (
+        getattr(session, "instruction", None)
+        or getattr(session, "prompt", None)
+        or ""
+    )
+
+    config = PLEHarnessConfig(work_dir=work_dir)
+    if not local_exists:
+        config.SCRATCH_DIR = Path(tempfile.mkdtemp(prefix="ple_scratch_"))
+    config.SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
+
+    indexer = DocumentMetadataIndexer(config.ENVIRONMENT_DIR)
+    project_index = (
+        indexer.build_index() if local_exists else {"total_files": 0, "files": []}
+    )
+    initial_files = {f["rel_path"] for f in project_index.get("files", [])}
+    rel_paths = [f["rel_path"] for f in project_index.get("files", [])]
+    verifier = HardConstraintGateVerifier(config.SCRATCH_DIR)
+    packager = DeliverablePackager(config.OUTPUT_DIR, initial_files)
+
+    all_tools = get_openai_tools_schema()
+    phase1_tools = [
+        t for t in all_tools if t["function"]["name"] in EXPLORATION_TOOL_NAMES
+    ]
+
+    # Phase 1 : lecture initiale et extraction structurée par le modèle rapide
+    p1_cap = max(1, min(phase1_max_calls, max_calls // 3))
+    p1_messages: List[Dict[str, Any]] = [
+        {
+            "role": "system",
+            "content": (
+                f"{EXPLORATION_SYSTEM_PROMPT}\n\n"
+                f"Inventaire initial :\n{json.dumps(project_index, indent=2)}"
+            ),
+        },
+        {"role": "user", "content": instruction},
+    ]
+
+    phase1_calls = 0
+    exploration_summary = ""
+    for _ in range(p1_cap):
+        if (time.time() - start_time) >= budget_sec:
+            raise AgentError("Maximum execution time budget exceeded.")
+        phase1_calls += 1
+        resp = await client.chat.completions.create(
+            model=exploration_model,
+            messages=p1_messages,
+            tools=phase1_tools,
+            tool_choice="auto",
+        )
+        msg = resp.choices[0].message
+        t_calls = getattr(msg, "tool_calls", None)
+        content = getattr(msg, "content", None)
+
+        rec: Dict[str, Any] = {"role": "assistant"}
+        if content is not None:
+            rec["content"] = content
+        if t_calls:
+            rec["tool_calls"] = [
+                tc if isinstance(tc, dict) else (
+                    tc.model_dump() if hasattr(tc, "model_dump") else {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {
+                            "name": tc.function.name,
+                            "arguments": tc.function.arguments,
+                        },
+                    }
+                )
+                for tc in t_calls
+            ]
+        p1_messages.append(rec)
+
+        if t_calls:
+            for tc in t_calls:
+                tc_id = tc["id"] if isinstance(tc, dict) else tc.id
+                tc_fn = tc["function"] if isinstance(tc, dict) else tc.function
+                tc_name = tc_fn["name"] if isinstance(tc_fn, dict) else tc_fn.name
+                tc_args = (
+                    tc_fn["arguments"] if isinstance(tc_fn, dict) else tc_fn.arguments
+                )
+                out = await run_tool(session, tc_name, tc_args, work_dir=work_dir)
+                p1_messages.append(
+                    {"role": "tool", "tool_call_id": tc_id, "content": out}
+                )
+            continue
+
+        exploration_summary = str(content or "").strip()
+        break
+
+    # Routage vers la skill d'ingénierie spécialisée pour la Phase 2
+    domain_hint = getattr(session, "domain", None) or os.environ.get("PLE_DOMAIN")
+    routed = build_phase2_system_prompt(
+        base_prompt=REASONING_SYSTEM_PROMPT,
+        instruction=instruction,
+        file_paths=rel_paths,
+        exploration_summary=exploration_summary,
+        domain_hint=domain_hint,
+    )
+
+    # Phase 2 : modélisation physique, optimisation et validation par le modèle fort
+    p2_messages: List[Dict[str, Any]] = [
+        {"role": "system", "content": routed["system_prompt"]},
+        {
+            "role": "user",
+            "content": (
+                f"Énoncé de la tâche :\n{instruction}\n\n"
+                f"Synthèse structurée Phase 1 :\n{exploration_summary or '(aucune)'}"
+            ),
+        },
+    ]
+
+    phase2_calls = 0
+    remaining_calls = max(1, max_calls - phase1_calls)
+    for _ in range(remaining_calls):
+        if (time.time() - start_time) >= budget_sec:
+            raise AgentError("Maximum execution time budget exceeded.")
+        phase2_calls += 1
+        resp = await client.chat.completions.create(
+            model=reasoning_model,
+            messages=p2_messages,
+            tools=all_tools,
+            tool_choice="auto",
+        )
+        choice = resp.choices[0]
+        msg = choice.message
+        t_calls = getattr(msg, "tool_calls", None)
+        content = getattr(msg, "content", None)
+
+        rec = {"role": "assistant"}
+        if content is not None:
+            rec["content"] = content
+        if t_calls:
+            rec["tool_calls"] = [
+                tc if isinstance(tc, dict) else (
+                    tc.model_dump() if hasattr(tc, "model_dump") else {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {
+                            "name": tc.function.name,
+                            "arguments": tc.function.arguments,
+                        },
+                    }
+                )
+                for tc in t_calls
+            ]
+        p2_messages.append(rec)
+
+        if t_calls:
+            for tc in t_calls:
+                tc_id = tc["id"] if isinstance(tc, dict) else tc.id
+                tc_fn = tc["function"] if isinstance(tc, dict) else tc.function
+                tc_name = tc_fn["name"] if isinstance(tc_fn, dict) else tc_fn.name
+                tc_args = (
+                    tc_fn["arguments"] if isinstance(tc_fn, dict) else tc_fn.arguments
+                )
+                out = await run_tool(session, tc_name, tc_args, work_dir=work_dir)
+                p2_messages.append(
+                    {"role": "tool", "tool_call_id": tc_id, "content": out}
+                )
+            continue
+
+        if not content or not str(content).strip():
+            raise AgentError("Empty final response from reasoning model.")
+
+        # Vérification locale des livrables et de la porte G = 1 avant acceptation
+        if local_exists and config.STRICT_SAFETY_GATE_G:
+            audit = packager.validate_deliverables()
+            if not audit["all_valid"]:
+                p2_messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "[BLOCAGE LIVRABLES] Aucun livrable non vide détecté. "
+                            "Génère les fichiers demandés avant de conclure."
+                        ),
+                    }
+                )
+                continue
+            gate_report = config.SCRATCH_DIR / "gate_report.json"
+            if gate_report.exists():
+                gate = verifier.verify_hard_constraints()
+                if not gate["passed"]:
+                    p2_messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                f"[BLOCAGE SÉCURITÉ G=0] {gate['reason']} "
+                                "Corrige avant de conclure."
+                            ),
+                        }
+                    )
+                    continue
+
+        return {
+            "final_message": str(content),
+            "discipline": routed["discipline"],
+            "skill_name": routed["skill_name"],
+            "phase1_calls": phase1_calls,
+            "phase2_calls": phase2_calls,
+        }
+
+    raise AgentError(f"Bi-model agent exceeded call budget ({max_calls}).")

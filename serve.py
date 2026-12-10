@@ -8,7 +8,7 @@ import taskbridge
 from harness import run_agent
 
 # Lecture des variables d'environnement officielles du serveur PLE (et fallback OpenAI)
-MODEL_NAME = os.environ.get("MODEL_NAME") or os.environ.get("MODEL") or "google-cloud/gemini-3.8-flash"
+MODEL_NAME = os.environ.get("MODEL_NAME") or os.environ.get("MODEL") or "gemini-3.8-flash"
 MODEL_BASE_URL = os.environ.get("MODEL_BASE_URL") or os.environ.get("OPENAI_BASE_URL") or "http://host.docker.internal:8001/v1"
 MODEL_API_KEY = os.environ.get("MODEL_API_KEY") or os.environ.get("OPENAI_API_KEY") or "sk-placeholder"
 
@@ -19,8 +19,13 @@ client = AsyncOpenAI(
 
 
 async def solve(session: taskbridge.Session) -> str:
-    """Point d'entrée appelé par taskbridge pour résoudre chaque tâche PLE."""
-    model = os.environ.get("MODEL_NAME") or MODEL_NAME
+    """
+    @definition : point d'entrée appelé par taskbridge pour résoudre chaque tâche PLE
+    @args/params : session (taskbridge.Session) session RPC active de la tâche
+    @return : str message final retourné par l'agent
+    """
+    # vérification explicite de la configuration du modèle à l'exécution
+    model = os.environ.get("MODEL_NAME") or os.environ.get("MODEL")
     if not model:
         raise RuntimeError("MODEL_NAME environment variable is required.")
 

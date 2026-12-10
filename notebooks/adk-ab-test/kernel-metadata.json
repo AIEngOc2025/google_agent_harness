@@ -1,0 +1,18 @@
+{
+  "id": "chris36/adk-ple-ab-test",
+  "title": "adk_ple_ab_test",
+  "code_file": "adk-ab-test.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": false,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "keywords": [
+    "personal benchmark"
+  ],
+  "dataset_sources": [],
+  "kernel_sources": [],
+  "competition_sources": [],
+  "model_sources": []
+}
