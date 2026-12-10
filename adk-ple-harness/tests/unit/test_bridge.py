@@ -15,7 +15,7 @@ from google.genai import types
 from pydantic import PrivateAttr
 
 from app.ple_bridge import solve_with_adk
-from .test_tools import FakeSession
+from tests.unit.test_tools import FakeSession
 
 
 class ScriptedLlm(BaseLlm):
