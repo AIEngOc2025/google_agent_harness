@@ -43,7 +43,7 @@ def main(argv: list[str] | None = None) -> None:
     """
     load_dotenv()
     args = parse_args(argv)
-    max_calls = int(os.environ.get("MAX_CALLS", "90"))
+    max_calls = int(os.environ.get("MAX_CALLS", "150"))
     budget_sec = int(os.environ.get("BUDGET_SEC", "3000"))
 
     async def handler(session: taskbridge.Session) -> str:

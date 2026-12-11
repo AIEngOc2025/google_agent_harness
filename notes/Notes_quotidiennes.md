@@ -1,0 +1,678 @@
+# Note quotidienne – 16 novembre 2026
+
+## Résumé de la journée
+
+- **Mise à jour du projet** :
+  - Ajout d’un `README.md` et correction du `pyproject.toml` pour que le build via `uv` fonctionne.
+  - Installation des dépendances de développement (`pytest`, `black`, `flake8`).
+- **Vérification de l’architecture minimale** :
+  - Lancement du serveur `serve.py` avec succès, génération du `rapport_technique_livrable.txt`.
+- **Création du notebook EDA** :
+  - Génération du fichier `kaggle_eda.ipynb` contenant :
+    - Installation des librairies nécessaires (`pandas`, `openpyxl`, `pymupdf`, `ifcopenshell`) via `uv`.
+    - Fonction `list_files` pour lister les fichiers du dépôt.
+    - Chargement et affichage d’un fichier Excel d’exemple.
+    - Extraction de métadonnées PDF avec PyMuPDF.
+    - Inspection optionnelle d’un fichier IFC.
+  - Ajout de commentaires et de docstrings conformes aux conventions de l’utilisateur.
+- **Prochaines étapes suggérées** :
+  - Tester le notebook dans un kernel Kaggle.
+  - Enrichir l’EDA (visualisations, nettoyage de données).
+  - Commiter les changements dans le dépôt Git.
+
+---
+
+# Note quotidienne – 17 novembre 2026
+
+## Résumé de la session
+
+- **Enrichissement de l'outillage d'ingénierie (`src/tools.py`)** :
+  - Ajout de solveurs et extracteurs ciblés :
+    - `inspect_excel_file` et `read_excel_sheet` (avec pagination markdown).
+    - `inspect_pdf_file`, `read_pdf_pages` et `search_pdf_text` (PyMuPDF).
+    - Maintien des outils d'exécution déterministe Python et fichiers.
+- **Mise à jour du prompt système (`src/prompt.py`)** :
+  - Intégration du catalogue des 9 outils disponibles.
+  - Formalisation du protocole en 4 phases : Inspection, Targeted Retrieval, Calculs Déterministes, Livrable & Audit.
+- **Évolution du moteur de harnais (`harness.py`)** :
+  - Ajout du routeur dynamique d'outils `dispatch_tool`.
+  - Catégorisation automatique des fichiers (`classify_workspace_files`).
+  - Boucle ReAct avancée avec inspections ciblées, calcul Python, rédaction de livrable et boucle d'audit déterministe (*code-gated audit loop*).
+- **Contrôle qualité et conformité** :
+  - 100 % conforme aux règles utilisateur : docstrings standardisées (`@definition`, `@args/params`, `@return`), commentaires explicatifs `#`.
+  - Conformité PEP 8 / PyEPL validée avec `flake8` sur l'ensemble du projet (0 erreur).
+  - 7 tests unitaires passés avec succès sous `pytest` (0.47s).
+
+## Suite de la session : évaluation et Kaggle
+
+- **Phase 3 préparée** : le runner officiel PLEBench a été intégré dans
+  [`eval/run.py`](../eval/run.py). Le benchmark synthétique a été séparé dans
+  [`eval/synthetic.py`](../eval/synthetic.py) et ne remplit pas `artifacts/`.
+- **Vérifications locales** : 11 tests réussis sous Python 3.11.9 ; le benchmark
+  synthétique a signalé 4 statuts de succès sur 4. Ce résultat n'est pas un
+  score officiel ni une validation des livrables d'ingénierie.
+- **Évaluation officielle en attente** : Docker est disponible et Harbor 0.20.0
+  a été installé. Aucun essai officiel n'a été lancé ; les artefacts existants
+  sont des placeholders que `kit artifacts` rejette.
+- **Notebook Kaggle** : le notebook
+  [`google-agent-harness-dev`](https://www.kaggle.com/code/chris36/google-agent-harness-dev)
+  est ouvert dans l'onglet partagé en mode brouillon. Il contient l'exploration
+  du catalogue et une sélection de tâches. Aucune version publiée n'a été
+  vérifiée.
+- **Dev set** : inventaire des chemins du dépôt officiel Hugging Face réussi ;
+  33 410 chemins
+  sous `tasks/` pour 29 tâches. La sélection de 10 tâches maximum par domaine
+  retient les 29 : civil 9, électrique 9, mécanique 7 et structure 4.
+- **Exploration ciblée** : l'inventaire de `data-center-site-model` a identifié
+  42 chemins. La sélection prévue pour le POC comprend 5 entrées
+  (`instruction.md` et 4 références). Sont exclus : 3 fichiers
+  d'infrastructure/précalcul (`task.toml`, `Dockerfile`, `oracle_client.py`),
+  33 fichiers de tests/correcteur et le livrable IFC existant, à traiter
+  séparément. Aucun fichier de tâche n'a été téléchargé ni évalué.
+- **Blocage d'accès** : le téléchargement des entrées a été tenté avec les
+  secrets Kaggle `HF_TOKEN_KAGGLE` puis `HF_TOKEN`. Le second secret est
+  disponible, mais Hugging Face retourne `403 GatedRepoError` pour le contenu
+  du dépôt protégé. Le listing des chemins ne signifie donc pas que le compte
+  peut lire les fichiers ; le POC n'a pas encore de données qualifiées.
+- **À la reprise** : obtenir l'accès au jeu pour le compte du token, puis
+  relancer le téléchargement ciblé et résumer les contraintes. Voir le
+  [rapport technique de session](./Rapport_technique_2026-11-17.md).
+
+
+---
+
+# Note quotidienne – 19 novembre 2026
+
+## Résumé de la session
+
+- **Déblocage de l'accès Hugging Face (Dataset PLE)** :
+  - Identification et validation du token d'accès dans le fichier `.env`.
+  - Authentification validée avec succès auprès de l'API Hugging Face (`whoami` : `dataChaser`).
+  - Statut d'accès au dataset protégé [`google/physical-engineerings-last-exam`](https://huggingface.co/datasets/google/physical-engineerings-last-exam) vérifié et **ACCORDÉ (HTTP 200)**.
+  - Résolution du blocage `403 GatedRepoError` consigné lors des sessions précédentes.
+  - Configuration de la variable standard `HF_TOKEN` dans `.env` pour garantir la compatibilité avec `eval/run.py` et le starter kit.
+- **État des lieux du Codebase** :
+  - 20 tests unitaires passés avec succès sous `pytest` (1.26s).
+  - Serveur et boucle ReAct opérationnels avec `taskbridge` et `openai.AsyncOpenAI`.
+  - Prêt pour le téléchargement des tâches du Dev Set et l'évaluation avec `eval/run.py`.
+
+- **Exécution du Plan : Tâche Officielle & Grader Local** :
+  - **Étape 1 validée** :
+    - Développement du téléchargeur ciblé [`eval/download_dev_task.py`](../eval/download_dev_task.py).
+    - Téléchargement réussi des 31 fichiers de la tâche officielle [`data-center-site-model`](../data/tasks/data-center-site-model/) depuis le dataset protégé Hugging Face.
+    - Analyse de `instruction.md` : campus data-center bi-phase, 17 contraintes contraignantes, zones humides, calcul acoustique (atténuation 10 dB par berme/bâtiment), modèle IFC4 en STEP pur sans bibliothèque BIM externe (`submission/model.ifc`).
+    - Installation dans le venv `uv` de `ifcopenshell` (0.9.0) et `shapely` (2.2.0).
+    - 21 tests unitaires réussis sous `pytest` (y compris `test_ifc_synthetic.py`).
+  - **Étape 2 initialisée** :
+    - Exécution locale réussie du moteur d'évaluation officiel de la tâche ([`frontier_eval/evaluate.py`](../data/tasks/data-center-site-model/tests/evaluator/frontier_eval/evaluate.py)) sur le modèle de contrôle.
+    - Production automatique de `metrics.json` validant le pipeline de contrôle qualité et de notation déterministe.
+
+---
+
+# Note quotidienne – 2 décembre 2026
+
+## Résumé de la journée
+
+- Le brouillon Kaggle
+  [`harness-ab-test`](https://www.kaggle.com/code/chris36/harness-ab-test/edit)
+  a été sauvegardé comme source de vérité pour la reprise.
+- Le garde géométrique contre les croisements de routes dans les IFC a été
+  conservé.
+- Une nouvelle garde de validation a été ajoutée à l'adaptateur pour
+  l'hybride : avant d'accepter `finish`, elle exécute le grader et exige
+  `FEASIBLE`, `valid = 1.0`, `constraint_fraction = 1.0`,
+  `failed_constraints = []` et les 17 contraintes PASS.
+- Le préflight sans appel au modèle est passé : les entrypoints du baseline
+  et de l'hybride sont reconnus, les scripts sont présents et l'adaptateur
+  contient les deux gardes.
+- Le smoke test a été exécuté sur l'IFC du run précédent, sans modèle ni
+  benchmark. Il a confirmé que la garde rejette bien l'hypothèse historique
+  et remonte les contraintes suivantes : c8, c9, c11, c13 et c14.
+- Aucun nouveau benchmark n'a été lancé.
+
+## Résultat du dernier benchmark
+
+- Expérience : `b3ed17b1eedc4041b8f58f583b184446`.
+- Baseline Google : `ERROR`.
+- PLE Hybrid Harness : `GRADED`, mais `INFEASIBLE`, avec un score de `0.353`
+  et une fraction de contraintes de `0.706` (`12/17`).
+- Schéma IFC et géométrie : PASS.
+- Contraintes échouées :
+  - c8 bruit : 45.5 dB en R1 et 54.9 dB en R2, limite 42.4 dB.
+  - c9 écran visuel : les lignes de vue R1/GEN et R2/GEN ne sont pas
+    interceptées.
+  - c11 phase autonome : les exigences de la phase 1 ne sont pas toutes
+    satisfaites.
+  - c13 objectif total : 585.0 contre une limite de 473.0.
+  - c14 objectif phase 1 : 408.4 contre une limite de 314.0.
+- Le baseline a échoué séparément; il n'a pas invalidé ou masqué le résultat
+  hybride réel.
+- Le test isolé réussi auparavant ne correspond pas à cet IFC : il ne doit pas
+  être considéré comme une validation du dernier run.
+
+## Etat du quota Kaggle
+
+- Quota IA quotidien affiché : `8.08 USD / 10.00 USD`, soit environ
+  `1.92 USD` restant.
+- Quota mensuel affiché : `29.38 USD / 100.00 USD`.
+- Le run hybride précédent a consommé 25 appels modèle; le baseline a
+  consommé 31 appels.
+- Avec le nouveau garde susceptible d'augmenter le nombre de tours, le quota
+  quotidien restant n'est pas considéré comme suffisant pour relancer sans
+  risque.
+
+## Décisions
+
+- Attendre le renouvellement du quota avant toute relance.
+- Ne lancer 3B qu'après avoir confirmé l'amélioration du quota.
+- Autoriser explicitement un seul nouveau lancement; ne pas utiliser « Run All ».
+- Ne pas relancer immédiatement après un échec ou une erreur de quota.
+- Conserver séparément le statut du baseline, l'évaluation hybride et
+  l'acceptation finale du grader.
+
+## Reprise demain
+
+1. Vérifier le quota Kaggle quotidien et mensuel.
+2. Exécuter uniquement la cellule 3A-1 pour régénérer l'adaptateur.
+3. Exécuter le préflight sans modèle.
+4. Exécuter le smoke test sur l'IFC historique, sans appel modèle.
+5. Confirmer que l'adaptateur rechargé par 3A-2 contient
+   `ROAD_CLEARANCE_GATE` et `GRADER_ACCEPTANCE_GATE`.
+6. Ne lancer 3B qu'après autorisation explicite et avec le quota disponible.
+7. Si le nouveau benchmark échoue, conserver les manifests, logs, `grader.json`
+   et contraintes rejetées; ne relancer qu'après une nouvelle analyse.
+
+## Priorités techniques pour le prochain run
+
+- Réduire les niveaux de bruit aux récepteurs R1 et R2 sous 42.4 dB(A).
+- Intercepter les lignes de vue R1/GEN et R2/GEN avec une géométrie ou un
+  écran suffisamment haut.
+- Ramener l'objectif utile total sous 473.
+- Ramener l'objectif de la phase 1 sous 314.
+- Conserver la conformité autonome de la phase 1.
+- S'assurer que les routes/câbles évitent les empreintes, zones humides,
+  bermes et équipements incompatibles.
+- Viser en sortie finale `FEASIBLE`, `valid = 1.0` et 17/17 contraintes PASS.
+
+---
+
+# Note quotidienne – 3 décembre 2026
+
+## Analyse scientifique du pilote PLE
+
+- Les références officielles ont été consultées :
+  [papier arXiv v2](https://arxiv.org/abs/2610.30537v2),
+  [règles et scoring du dépôt PLE](https://github.com/google-research/ple/blob/main/docs/rules.md)
+  et [site PLE](https://ple-bench.com).
+- Le pilote Kaggle `data-center-site-model` doit être présenté comme une
+  **étude de cas exploratoire sur une tâche**, pas comme une comparaison
+  statistique ou un résultat agrégé sur PLE.
+- Le run hybride a obtenu `0.353`, verdict `INFEASIBLE`, avec 12/17
+  contraintes satisfaites. Le baseline s'est terminé en `ERROR`; aucun delta
+  de score baseline/hybride ne peut donc être interprété.
+- Le smoke test sans modèle a confirmé que la garde reconnaît sur l'IFC
+  historique les échecs c8, c9, c11, c13 et c14. Il ne valide ni une réparation
+  par l'agent ni l'efficacité du garde sur une nouvelle solution.
+- Le garde qui exécute le grader avant `finish` et retourne ses diagnostics à
+  l'agent est une condition *grader-in-the-loop*, distincte du protocole PLE
+  standard. Pour une expérience comparable aux règles officielles, le grader
+  doit noter après la fin et ne pas fournir de feedback à l'agent avant la
+  fin.
+
+## Corrections factuelles documentées
+
+- Dans le papier, 70,4 % des runs à zéro ont produit des fichiers notés zéro
+  par le grader; cette catégorie ne signifie pas uniquement « violation de
+  sécurité ». 25,3 % se sont terminés sans livrable évaluable et 4,3 % ont
+  atteint le budget temps ou rencontré une erreur côté agent.
+- Avec `s = 0,4p + 0,6GO'`, `G = 0` annule le terme d'objectif mais pas
+  nécessairement le score total : l'élément est alors plafonné à `0,4p`.
+- La formule s'applique aux tâches qui combinent contraintes et objectif; les
+  règles officielles précisent notamment 37 tâches co-créées de ce type parmi
+  41 tâches co-créées, avec des règles propres à certains graders.
+- Le document de stratégie distingue désormais les faits de l'étude, les
+  recommandations proposées et le pilote Kaggle. Son code Python est marqué
+  comme exemple pédagogique non opérationnel, ses résultats étant simulés.
+
+## Plan de reprise
+
+1. Re-vérifier dans Kaggle le quota quotidien et mensuel : les montants de
+   `8.08 USD / 10.00 USD` et `29.38 USD / 100.00 USD` sont un relevé du
+   2 décembre, pas un état actuel garanti.
+2. Avant un run comparable à PLE, désactiver dans l'adaptateur le feedback
+   pré-`finish` issu du grader; conserver le grading officiel en post-traitement.
+3. Garder les validations sans modèle, fondées sur les exigences explicites de
+   la tâche, séparées de l'évaluation par le grader.
+4. Geler les versions, SHA, modèle, budgets et tâches; exécuter un petit pilote
+   apparié baseline/hybride, après estimation du coût et autorisation explicite.
+5. Si une seule tâche est évaluée, décrire les résultats comme une étude de
+   cas; élargir ensuite à plusieurs tâches publiques avant toute généralisation.
+6. Rapporter séparément score, faisabilité, contraintes passées, erreurs,
+   durée, appels, tokens et coût. Ne pas régler le système sur les 56 tâches
+   cachées.
+
+## État des actions
+
+**Mise à jour de fin de journée.** Les deux puces suivantes datent de la note
+du matin et sont dépassées : plusieurs runs 3B ont été exécutés ensuite, et le
+garde grader-in-the-loop a été retiré du brouillon (voir ci-dessous).
+
+### Suite de la journée : runs 3B
+
+- Le garde `GRADER_ACCEPTANCE_GATE` a été retiré; le grader n'est plus utilisé
+  avant `finish`.
+- Plafonds portés à 45 appels et 1500 s pour les deux variantes; priorité de
+  clôture corrigée dans 3A-1; message de rejet de `finish` complété par une
+  consigne d'exécuter `solve.py`.
+- Runs sans score : `e730b4aa…` (hybride bouclant sur `finish` rejeté),
+  `d4817352…` (baseline `NO_DELIVERABLE`, hybride en dépassement de délai,
+  appels 3 à 6 fois plus lents). Aucun rapport grader.
+- Une section de diagnostic de run a été ajoutée à la skill `kaggle` du dépôt.
+- Relance 3B n° 4 lancée à 17h12 avec `max_calls=90` et `budget_sec=3000` pour
+  les deux variantes (cellules 8 et 10) : le run précédent avait atteint le
+  plafond d'appels, pas le délai, donc relever seulement le temps n'aurait rien
+  changé. Résultat à compléter.
+- Relance 3B (`f9c60164…`) : baseline `ERROR` (46 appels, 813 s), hybride
+  `ERROR` (46 appels, 1345 s), plafond d'appels atteint des deux côtés. Aucun
+  rapport ni score grader. Artefacts lus : aucun `model.ifc` dans les deux
+  variantes ; baseline 45 appels `bash` sans `solve.py`, hybride 45 appels
+  écriture/exécution avec `solve.py` mais sans IFC ni appel à `finish`.
+- Quota : l'utilisateur indique que le quota est suffisant pour la relance
+  (information déclarée, non vérifiée dans Kaggle). Le relevé chiffré du
+  2 décembre reste historique.
+
+#### À faire demain : rendre le benchmark exploitable
+
+Constat : la baseline n'a aucun score grader (`ERROR`, `ERROR`,
+`NO_DELIVERABLE`). Les échecs viennent surtout de la latence et du budget, pas
+de la qualité des harnais ; le score ne distingue donc rien pour l'instant.
+
+1. **Calibrer le budget** : relever le temps (~3000 s) jusqu'à ce que la
+   baseline atteigne au moins l'étape de livraison d'un IFC dans une partie des
+   runs. Sans cela, il n'y a pas de comparaison possible.
+2. **Utiliser une échelle de réussite graduée** (livré, géométrie valide,
+   `FEASIBLE`, nombre de contraintes passées sur 17). Une baseline à 0/17 sur un
+   IFC livré est informative, une baseline sans IFC ne l'est pas.
+3. **Répéter** (au moins 3 runs par variante) pour séparer le signal du bruit
+   de latence.
+4. **Ajouter une tâche plus simple** si la tâche reste infaisable dans le budget
+   pour les deux variantes. Une baseline qui ne franchit jamais la première
+   marche ne peut pas servir de référence.
+
+Les budgets, gardes et plafonds doivent rester identiques pour les deux
+variantes.
+
+- [strategie_ple_kaggle.md](../strategie_ple_kaggle.md) a été enrichi avec les
+  corrections sourcées et le protocole expérimental.
+- Aucun nouveau run Kaggle, appel modèle ou benchmark n'a été exécuté le
+  3 décembre.
+- Le brouillon Kaggle conserve le garde grader-in-the-loop au moment de cette
+  note; il n'est pas encore prêt pour un run revendiqué comme comparable au
+  protocole PLE tant que ce feedback reste actif.
+
+---
+
+# Note quotidienne – 4 décembre 2026
+
+## Analyse complète du papier officiel PLE (`arXiv:2610.30537v2`)
+
+- **Référence** : *PLE: Physical-Engineering's Last Exam*
+  ([arXiv:2610.30537v2](https://arxiv.org/abs/2610.30537), Han et al., Google Cloud AI Research / Google).
+- **Structure du benchmark** :
+  - 85 tâches long-horizon (44 *Expert-Authored* via Mercor, 41 *Co-Authored* via boucle adversariale Creator–Solver + validation Mercor) dans 4 disciplines : mécanique (30), électrique (27), génie civil (18), génie structural (10).
+  - 29 tâches publiques (avec graders et harnais) et 56 tâches privées pour le leaderboard.
+  - Corpus *Co-Authored* : 58,7 fichiers/tâche en moyenne (jusqu'à 207), 38,1 Mo/tâche (12,6× plus volumineux que *Expert-Authored*), livrables multi-fichiers (4,9 fichiers/tâche en moyenne).
+- **Protocole & notation** :
+  - Conteneur isolé (`no-internet`), budget de 6 h (21 600 s) par run, 3 runs par couple `(modèle, harnais, tâche)`.
+  - Tâches *Co-Authored* (37 tâches contraintes + objectif) : $s = 0{,}4\,p + 0{,}6\,G\,O'$ ; les 2 tâches *site design* (dont `data-center-site-model`) et 2 tâches *MEP coordination* conservent leur grader propre (plafonnement à 50 % max pour un *site design* infaisable).
+- **Résultats clés (14 modèles × 7 harnais + Grok Build)** :
+  - Meilleur couple : `Claude Opus 5.5` dans `Claude Code` à **50,6 %** (17,18 \$/tâche, 27,0M tokens et 63 min en moyenne ; **39,3M tokens et 97 min** sur les tâches *Co-Authored*).
+  - Le modèle explique l'essentiel de l'écart (~50 pts entre modèles contre 3,0 pts de médiane entre harnais pour un modèle donné), mais le harnais impacte fortement le coût et le taux d'échecs à 0 %.
+  - **Goulot d'étranglement ($G=1$)** : sur *Co-Authored*, `Claude Opus 5.5` (`Claude Code`) valide en moyenne 91 % des contraintes individuelles, mais seulement **41,3 %** des items passent 100 % des contraintes strictes ($G=1$).
+  - **Variance inter-runs** : amplitude moyenne de **15,4 points** par tâche sur 3 runs (105/595 cellules $\ge 30$ pts).
+- **Enseignements pour le pilote Kaggle** :
+  - Confirme que des budgets de 800–1 500 s sont très contraints face aux 97 min moyennes du meilleur agent sur *Co-Authored*.
+  - Valide l'intérêt d'un vérificateur géométrique/physique indépendant côté harnais (sans fuite du grader officiel) pour verrouiller $G=1$.
+  - **Protocole A/B** : compte tenu de l'amplitude moyenne de 15,4 points par tâche entre runs, il est indispensable de conserver au moins **3 runs appariés** par variante et de suivre la progression de façon graduée (`livrable produit → schéma valide → contraintes passées → G=1 → score O'`).
+
+## État du notebook Kaggle (`harness-ab-test`)
+
+- Ouverture du profil Kaggle (`https://www.kaggle.com/chris36`) et accès au brouillon [`harness-ab-test`](https://www.kaggle.com/code/chris36/harness-ab-test/edit).
+- Inspection automatique interrompue par reprise de contrôle utilisateur (`Stop`) ; aucun run ni modification n'ont été exécutés.
+
+## Intégration du patch A/B et premier 3B comparable
+
+- [mise-a-jour-ab-test.md](../mise-a-jour-ab-test.md) appliqué au brouillon
+  Kaggle `harness-ab-test` : patch adaptateur (3A‑1, `max_calls` 28 par défaut,
+  directive de clôture à `max_calls - 3`, repli si `temperature` non supportée)
+  et runner (3A‑2, `run_idx`, budget 900 s par défaut avant le 3B final).
+- Gardes IFC/routes passés en `subprocess` avec `sys.executable` ; une
+  dépendance manquante (`ifcopenshell`) lève désormais une erreur explicite au
+  lieu d'un rejet silencieux. Préflight (cellule 28) étendu à `ifcopenshell`,
+  `numpy`, `shapely`. Tests sans modèle validés (faux évaluateurs, non officiels).
+- Lancement 3B par l'utilisateur (3 runs appariés, 3 000 s, 90 appels),
+  expérience `8a3e832d…`.
+
+## Résultats 3B (valeurs vides = non disponibles, pas zéro)
+
+| Run | Baseline | Hybride |
+|---|---|---|
+| 1 | ERROR, plafond 90 appels, 1 195 s, aucun livrable | livré, valid=0, 13/17, non FEASIBLE, 0,382 (834 s, 55 appels) |
+| 2 | ERROR, plafond 90 appels, 1 219 s, aucun livrable | 17/17, FEASIBLE, accepté, 1,000 (740 s, 54 appels) |
+| 3 | ERROR, plafond 90 appels, 972 s, aucun livrable | ERROR 403 après 15 appels (240 s) |
+
+- Baseline : 0/3 livré. Hybride : 2/3 notés, moyenne 0,691 (min 0,382, max 1,000).
+- Run 3 hybride : 403 « max estimated cost ($0.334) exceeds your available
+  quota (based on max_output_tokens) » : estimation de réservation, pas quota
+  épuisé ; erreur d'infrastructure, pas du harnais.
+- Coût et score objectif non mesurés. Une tâche, 3 runs : aucune conclusion générale ;
+  comparaison asymétrique (directives propres à l'hybride).
+
+## À faire demain
+
+1. Lire `agent.log`/`result.json` de la baseline (run 1) : pourquoi 91 appels sans livrable ?
+2. Comprendre le 13/17 et valid=0 de l'hybride run 1.
+3. Plafonner `max_output_tokens` dans l'adaptateur, vérifier le quota, puis relancer
+   uniquement le run 3 hybride (après autorisation).
+4. Décider du budget d'appels de la baseline ; sinon ajouter une tâche plus simple.
+5. Aucun run payant sans autorisation explicite.
+
+## Lecture des artefacts 3B (fin de journée, lecture seule)
+
+- Hybride run 1 (0,382) : garde indépendant OK, schéma et géométrie OK ; 4 contraintes
+  échouent : c5 (route non connectée à la façade), c8 (bruit R1 42,5 / R2 43,0 dB > 42,4),
+  c10 (RET à 2,25 m de WET2, tampon 8 m) et c11 (phase 1 non autonome, conséquence de c8/c10).
+- Baseline : 88 à 90 appels `bash` par run, aucun `finish`, aucun livrable ; le temps est
+  consommé en exploration/tests de géométrie.
+- **Fuite d'isolation (baseline run 2)** : l'agent a listé `/kaggle/working` et lu des
+  fichiers d'autres runs (`run_1/PLE_Hybrid_Harness/.../model.ifc`, `optimize_and_solve.py`,
+  une ancienne expérience `a2723ad8…`) et cherché « FEASIBLE » dans un `*.run.json`.
+  Aucun livrable n'en est résulté, mais le bac à sable partagé invalide la comparabilité :
+  à corriger avant tout nouveau 3B (workspace isolé, pas d'accès aux répertoires de résultats).
+- Brouillon Kaggle inchangé (35 cellules ; cellule de lecture temporaire supprimée).
+
+---
+
+# Note quotidienne – 7 décembre 2026
+
+## Tâche liminaire et simulation A/B
+
+- Préparation d'une tâche JSON : calcul d'un total en centimes et écriture de
+  `submission/result.json`. Les fichiers d'entrée ont été créés et relus dans
+  le brouillon
+  [`harness-ab-test`](https://www.kaggle.com/code/chris36/harness-ab-test/edit/run/374833436).
+- Le vérificateur synthétique a passé six cas : correct, incorrect, absent,
+  JSON invalide, booléen et clé supplémentaire.
+- Avec des réponses scénarisées, les deux points d'entrée ont chacun terminé
+  trois essais `PASS`, avec trois appels simulés et une lecture confirmée par
+  essai. Le quatrième appel simulé et les requêtes de commande et de réseau de
+  la session simulée sont refusés. Le brouillon affichait `Draft saved`.
+- Aucun modèle réel n'a été appelé pour cette simulation ; elle ne mesure ni
+  performance comparative ni score PLE.
+
+## Isolation et reprise
+
+- L'accès hors workspace via `exec` et un enfant actif après son retour ont été
+  observés. Les tests de témoins inter-sessions ne démontrent pas une isolation
+  complète ; la tentative de connexion C vers B n'a pas établi un observateur
+  indépendant.
+- Le préflight reste bloqué : séparer les solveurs, leurs processus et le
+  grader, puis sécuriser le transfert des livrables avant toute comparaison
+  réelle. Les résultats 3B historiques sont potentiellement contaminés par
+  les lectures croisées mentionnées dans la note du 4 décembre.
+- Ne pas lancer d'appel réel avant validation du préflight et nouvelle
+  confirmation du budget et des répétitions. Détails et limites dans
+  l'[addendum technique](./Rapport_technique_2026-11-17.md#addendum-technique--7-décembre-2026).
+
+## Cellules et test entre notebooks
+
+- Les cellules d'un même notebook partagent normalement le noyau, ses variables
+  et l'accès aux fichiers et processus ; elles ne constituent pas des
+  environnements isolés.
+- Un test de connectivité dans les deux sens entre les notebooks A et
+  `harness_AB_test-session-B` est prévu, avec des contrôles positifs locaux,
+  avant tout lancement des harnais. Un résultat négatif ne prouvera pas à lui
+  seul l'isolation complète.
+- L'onglet B a été partagé, mais son éditeur restait en cours de chargement
+  après une erreur de connexion reCAPTCHA. Le test croisé n'a pas été lancé.
+
+## Protocole proposé à deux notebooks
+
+- Utiliser un notebook pour chaque harnais, avec les mêmes entrées, modèle,
+  règles et limites. Tester les accès croisés dans les deux sens avant les
+  essais ; ces sondes ne constituent qu'une partie du préflight.
+- Pour chaque essai, un contrôleur de confiance doit vérifier l'arrêt du
+  solveur et de ses descendants, puis récupérer le livrable et les logs et
+  transférer une copie figée hors de portée des solveurs. La récupération après
+  arrêt reste à établir. Nettoyage et redémarrage ne sont envisagés qu'après
+  sauvegarde et autorisation ; leur efficacité reste à vérifier.
+- Un vérificateur indépendant doit compter les règles respectées, échouées et
+  non évaluables, puis permettre une comparaison descriptive. Le benchmark et
+  le vérificateur simplifiés ne sont pas encore opérationnels.
+- Paramètres envisagés : un essai par harnais, deux appels maximum par essai,
+  deux halls au total, un par phase, et livrable JSON, sans bruit, visibilité
+  ni IFC. Ce choix suit le brief mais diffère de `DH_P2.count = 2` dans le
+  programme source. Les plafonds de 0,65 $ ont été annulés ; la configuration
+  reste déclarative et ne limite pas l'ancien benchmark.
+- Docker imbriqué : la cellule de préflight a constaté l'absence de CLI Docker
+  et de socket Docker local. Elle n'a pas testé les autres runtimes ou une
+  connexion distante, et aucun conteneur n'a été lancé.
+
+
+---
+
+# Note quotidienne – 8 décembre 2026
+
+## Benchmark simplifié & isolation entre sessions
+
+- **Simulation scriptée (sans appel modèle)** dans `harness_AB_test` :
+  - Cellule 5 (`SiteSimulationSession`) : `Baseline_Google` 2/2 appels scénarisés OK.
+  - Cellule 8 (`run_json_simulation`) : `3/3 PASS` pour `Baseline_Google` et `PLE_Hybrid_Harness` (6/6 cas du vérificateur synthétique, commandes/réseau refusés).
+- **Tests d'isolation entre sessions (`harness_AB_test` ↔ `session-B`)** :
+  - Système de fichiers (`/kaggle/working`) : témoins créés et relus dans `harness_AB_test`, `FileNotFoundError` (`ISOLÉ`) dans `session-B` (qui ne voit que `['.virtual_documents']`).
+  - Sondes TCP croisées (`172.19.2.2`) : `ConnectionRefusedError` dans les deux sens (`A → B` et `B → A`).
+
+## Run Baseline_Google seul (sans feedback du grader)
+
+- **Expérience** : `f8d7ed9b64be469a97d84c77822d7db7` (`run_idx: 1`)
+- **Conditions** : `data-center-site-model`, `budget_sec=3000`, `max_calls=90`, sans feedback du grader pendant la résolution (`GRADER_ACCEPTANCE_GATE` absent), modèle `google/gemini-3.8-flash`.
+- **Résultat** :
+  - Statut : `GRADED` (`evaluation_errors_count: 0`)
+  - Verdict : `FEASIBLE` (`feasible: true`)
+  - Score : `1.0` (`valid: 1.0`, `objective_score: null`)
+  - Contraintes : `17 / 17` (`constraint_fraction: 1.0`, `failed_constraints: []`)
+  - Garde indépendant : `PASSED`
+  - Appels : `33 / 90`
+  - Durée : `179,238 s / 3000 s`
+
+## Run Baseline_Google seul (avec feedback du grader / `GRADER_ACCEPTANCE_GATE`)
+
+- **Expérience** : `d05e7a0c2adc4e339f69df5bf3ad002c` (`run_idx: 1`)
+- **Conditions** : `data-center-site-model`, `budget_sec=3000`, `max_calls=90`, `GRADER_ACCEPTANCE_GATE` activé dans `/kaggle/working/bench_adapter.py` (restauré proprement ensuite), modèle `google/gemini-3.8-flash`.
+- **Résultat** :
+  - Statut : `ERROR` (`RuntimeError: Budget cap reached (90)`)
+  - Verdict / Score / Contraintes : `None` (aucun `submission/model.ifc` généré, `finish` jamais appelé)
+  - Appels : `91` enregistrés (`90` appels `bash` complétés, plafond atteint au 91e)
+  - Durée : `847,414 s / 3000 s`
+  - Observation : le solveur a consommé les 90 appels en itérations `bash` (layout/bruit/écran) et n'a commencé `make_ifc.py` (appel 89) / `generate_model_ifc.py` (appel 90) qu'à l'épuisement du budget. Le garde grader n'a donc jamais été déclenché (`GRADER_GATE_REJECTIONS: 0`).
+
+## Comparaison des deux runs `Baseline_Google` (`data-center-site-model`, `google/gemini-3.8-flash`)
+
+| Critère | Sans feedback grader (`f8d7ed9b…`) | Avec feedback grader (`d05e7a0c…`) |
+|---|---|---|
+| Statut | `GRADED` | `ERROR` (`Budget cap reached (90)`) |
+| Verdict | `FEASIBLE` | `None` (aucun livrable) |
+| Score grader | `1.0` (`17/17`) | `N/A` |
+| Appels modèle | `33 / 90` | `90` complétés (`91` comptés) |
+| Durée | `179,238 s` | `847,414 s` |
+| Déclenchements du garde | N/A | `0` (`finish` jamais atteint) |
+
+- **Constat** : sur un seul essai par condition, l'écart reflète la forte variance d'exploration de `Baseline_Google` (qui peut converger en 33 appels ou boucler jusqu'au plafond de 90 appels sans livrer d'IFC), plutôt qu'un effet du garde grader puisque `finish` n'a pas été appelé dans le second run.
+
+## Run Baseline_Google seul (avec feedback du grader, `max_calls=110`)
+
+- **Expérience** : `50f78455d0a74f3a884b76f8d991a783` (`run_idx: 1`)
+- **Conditions** : `data-center-site-model`, `budget_sec=3000`, `max_calls=110`, `GRADER_ACCEPTANCE_GATE` activé dans `/kaggle/working/bench_adapter.py` (restauré à l'identique ensuite), modèle `google/gemini-3.8-flash`.
+- **Résultat** :
+  - Statut : `ERROR` (`RuntimeError: Budget cap reached (110)`)
+  - Verdict / Score / Contraintes : `None` (aucun `submission/model.ifc` généré, `finish` jamais appelé)
+  - Appels : `111` comptés (`110` complétés : `bash=109`, `write_file=1`)
+  - Durée : `1051,283 s / 3000 s`
+  - Déclenchements du garde : `GRADER_GATE_REJECTIONS: 0`, `GEOMETRY_GATE_REJECTIONS: 0`
+  - Constat : même avec `max_calls=110`, `Baseline_Google` a consommé tout son budget en scripts `bash` (tests de routes/contraintes encore en cours à l'appel 110) sans jamais appeler `finish`. L'effet du feedback du grader reste donc non mesurable tant que le solveur n'atteint pas `finish`.
+
+## Run Baseline_Google seul (avec feedback du grader, `max_calls=150`)
+
+- **Expérience** : `16e74eca42734f2fb30099c9f33329d2` (`run_idx: 1`)
+- **Conditions** : `data-center-site-model`, `budget_sec=3000`, `max_calls=150`, `GRADER_ACCEPTANCE_GATE` activé dans `/kaggle/working/bench_adapter.py` (restauré à l'identique ensuite), modèle `google/gemini-3.8-flash`.
+- **Résultat** :
+  - Statut : `GRADED` (`error: null`)
+  - Verdict : `FEASIBLE`
+  - Score : `1.0` (`combined_score: 1.0`, `valid: 1.0`)
+  - Contraintes : `17 / 17` (`constraint_fraction: 1.0`, `failed_constraints: []`)
+  - Garde indépendant : `PASSED`
+  - Appels : `130 / 150` (`bash: 96`, `write_file: 1`, `finish: 33`)
+  - Durée : `1212,578 s / 3000 s`
+  - Déclenchements des gardes : `GEOMETRY_GATE_REJECTIONS: 32`, `GRADER_GATE_REJECTIONS: 0` (les 32 premiers `finish` ont été bloqués par le garde géométrique local ; au 33e `finish`, géométrie et grader ont tous deux validé `FEASIBLE` / `17/17` du premier coup).
+  - Constat : le garde grader n'a pas eu à rejeter de soumission (`GRADER_GATE_REJECTIONS: 0`) ; la réussite vient du dépassement du seuil d'appels (130 appels) et du filtrage par le garde géométrique local.
+
+
+---
+
+# Note quotidienne – 9 décembre 2026
+
+## Implémentation du harnais bi-modèle (local & Kaggle)
+
+- **Codebase local (`src/prompt.py`, `harness.py`)** :
+  - Ajout des prompts dédiés `EXPLORATION_SYSTEM_PROMPT` (Phase 1) et `REASONING_SYSTEM_PROMPT` (Phase 2) dans `src/prompt.py`.
+  - Normalisation des `tool_calls` (objets OpenAI ou `dict` scriptés) dans `harness.py` pour corriger les tests synthétiques.
+- **Notebook Kaggle [`harness-ab-test`](https://www.kaggle.com/code/chris36/harness-ab-test/edit)** (`Draft saved`, aucun run payant lancé) :
+  - **Cellule 19 (`Cellule 3A-1`, `bench_adapter.py`, `v6_BiModel_Hybrid`)** :
+    - Routage bi-modèle : Phase 1 (`phase1_exploration`) déléguée à `google/gemini-3.8-flash` (lecture des fichiers, extraction/nettoyage vers `phase1_tables.json`) ; Phase 2 (`phase2_optimization`) réservée à `gemini-4-argon` / `claude-opus-5.5` pour l'écriture/exécution de `solve.py` (`scipy` / `ifcopenshell`) et la résolution des conflits détectés par l'audit géométrique.
+    - Budgets alignés sur le baseline avec grader : `max_calls=150`, `budget_sec=3000`.
+    - Maintien de `ROAD_CLEARANCE_GATE` et activation de `GRADER_ACCEPTANCE_GATE`.
+  - **Cellules 21 (`3A-2`), 22, 26 (`3B`) et 43 (`Préflight`)** : mises à jour pour `max_calls=150`, `budget_sec=3000`, `GRADER_ACCEPTANCE_GATE` actif et routage bi-modèle.
+- **Préflight sans modèle (Kaggle)** :
+  - Premier essai : `SyntaxError` sur `grader_checker` dans la Cellule 19 et `ModuleNotFoundError: No module named 'ifcopenshell'` dans la Cellule 43.
+  - Correctifs appliqués : `grader_checker` passé en `textwrap.dedent("""...""")` dans la Cellule 19 ; installation d'`ifcopenshell-0.9.0.post1` et `isodate-0.7.2` via la Cellule 15.
+  - Ré-exécution réussie : Cellules 19, 21 et 43 (`Préflight réussi. Aucun benchmark ni appel au modèle exécuté.`), SHA-256 vérifiés pour `Baseline_Google` (`Agent.run`) et `PLE_Hybrid_Harness` (`solve`).
+
+### Premier run 3B Bi-Modèle + Grader (`f2374e8a…`, 9 décembre 2026)
+
+- **Expérience** : `f2374e8a2696492e9310a1cbd77e2a3f` (`run_idx: 1`, `data-center-site-model`, `max_calls=150`, `budget_sec=3000`, `GRADER_ACCEPTANCE_GATE` actif).
+- **Résultat** :
+  - Statut : `GRADED` (`evaluation_errors_count: 0`)
+  - Verdict : `FEASIBLE`, Score : `1.0` (`combined_score: 1.0`, `valid: 1.0`), Contraintes : `17 / 17` (`[]`)
+  - Appels : `15 / 150` (Phase 1 `google/gemini-3.8-flash` : 3 appels ; Phase 2 `google/gemini-4-argon` : 12 appels)
+  - Durée : `660,233 s`
+  - Rejets gardes : `GEOMETRY_GATE_REJECTIONS: 0`, `GRADER_GATE_REJECTIONS: 0`
+- **Comparaison vs `Baseline_Google + Grader` (`16e74eca…`, 8 déc.)** : `15` appels et `660,2 s` (`0` rejet) contre `130` appels (`32` rejets géométriques) et `1212,6 s` pour `Baseline_Google`.
+
+### Test A/B à 3 runs (`b4e69c8cfc9e44589a252dc975a8caac`, 9 décembre 2026)
+
+- **Conditions** : `data-center-site-model`, `max_calls=150`, `budget_sec=3000`, `GRADER_ACCEPTANCE_GATE` actif (`run_idx = 1, 2, 3` pour `Baseline_Google` et `PLE_Hybrid_Harness` bi-modèle).
+- **Résultats** : aucun des 6 runs n'a produit de livrable accepté (`deliverable: false`, `grader.json` absent) :
+  - `Baseline_Google` :
+    - Run 1 : `ERROR` (`Budget cap reached (150)`), `151` appels (`150` complétés), `1495,934 s`, `GEOM=1` (`ROAD_CLEARANCE_FAIL`), `GRADER=1` (`GEOMETRY_INVALID`).
+    - Run 2 : `ERROR` (`403 PermissionDeniedError` quota, `$0.409`), `56` appels, `591,716 s`.
+    - Run 3 : `ERROR` (`403 PermissionDeniedError` quota, `$0.284`), `10` appels, `76,362 s`.
+  - `PLE_Hybrid_Harness` (bi-modèle) :
+    - Run 1 : `ERROR` (`403 PermissionDeniedError` quota, `$1.859`), `15` appels (P1: `3` `gemini-3.8-flash`, P2: `11+1` `gemini-4-argon`), `622,348 s`.
+    - Run 2 : `ERROR` (`403 PermissionDeniedError` quota, `$1.394`), `4` appels (P1: `3`, P2: `0+1`), `16,591 s`.
+    - Run 3 : `ERROR` (`403 PermissionDeniedError` quota, `$1.391`), `4` appels (P1: `3`, P2: `0+1`), `12,664 s`.
+- **Décision** : attendre le renouvellement du quota Kaggle demain avant toute nouvelle relance.
+
+
+---
+
+# Note quotidienne – 10 décembre 2026
+
+## Smoke tests sans modèle & nettoyage du notebook Kaggle
+
+- **Quota IA Kaggle** : renouvellement annoncé à **16h30** ; aucun appel modèle réel ni run 3B payant exécuté avant cette échéance.
+- **Smoke tests sans modèle (`harness-ab-test`)** :
+  - Préflight & adaptateur (`ifcopenshell 0.9.0.post1`, `bench_adapter.py`, `eval_single_harness`, SHA-256) : `PASS`.
+  - Simulations Palier 1, Palier 2 et JSON (`3/3 PASS` pour `Baseline_Google` et `PLE_Hybrid_Harness`, `6/6` cas du vérificateur synthétique) : `PASS`.
+  - Tests IFC isolés + grader : Cellule 39 (`INFEASIBLE`, `0.412`, `14/17`) et Cellule 41 (`FEASIBLE`, `1.0`, `17/17`).
+- **Nettoyage** : suppression de la cellule `Préflight Docker imbriqué` (CLI/socket Docker absents sur Kaggle).
+
+## Caractérisation des 29 tâches publiques PLE & création des 4 skills d'ingénierie
+
+- **Collecte sans fuite du grader** ([`eval/fetch_task_profiles.py`](../eval/fetch_task_profiles.py)) : récupération des 29 profils (`instruction.md`, `task.toml`, inventaire par extension) dans `data/task_profiles/` (gitignoré), en excluant `tests/`, `solution/`, `grader` et `oracle`.
+- **Analyse parallélisée & matrice de compétences** ([`docs/ple_competency_matrix.md`](../docs/ple_competency_matrix.md)) :
+  - Caractérisation des 29 tâches (`9` civil, `9` électrique, `7` mécanique, `4` structure) selon deux régimes : `15` tâches `checks`/`checks-judge` ($s = 0{,}4\,p + 0{,}6\,\mathbb{I}[h=1]\,O'$, purge des distracteurs `CANCELLED`/`SUPERSEDED` dans `constraint_register`) et `14` tâches `rubric` (`.docx` P.E., outils MCP `Nextcloud`/`OpenProject`/`Mail`, `final_message: true`).
+- **Création des 4 skills Phase 2 & routeur local** :
+  - [`src/skills/ple_civil_engineering/SKILL.md`](../src/skills/ple_civil_engineering/SKILL.md)
+  - [`src/skills/ple_electrical_engineering/SKILL.md`](../src/skills/ple_electrical_engineering/SKILL.md)
+  - [`src/skills/ple_mechanical_engineering/SKILL.md`](../src/skills/ple_mechanical_engineering/SKILL.md)
+  - [`src/skills/ple_structural_engineering/SKILL.md`](../src/skills/ple_structural_engineering/SKILL.md)
+  - Routeur [`src/skill_router.py`](../src/skill_router.py) intégré à [`src/prompt.py`](../src/prompt.py) et [`harness.py`](../harness.py) (`run_agent` et `run_bi_model_agent`, `max_calls=150`, `budget_sec=3000`).
+  - Suite de tests unitaires ([`tests/test_skill_router.py`](../tests/test_skill_router.py)) : **`28 passed, 2 skipped`** sous `uv run pytest tests/ -q` (dont classification lexicale **29/29** sur `eval/dev_set.yaml`).
+
+## Intégration des 4 skills dans le notebook Kaggle (`v7_BiModel_DisciplineSkills`)
+
+- **`Cellule 3A-0`** : génère `/kaggle/working/ple_skills_bundle.py` (4 skills + `detect_engineering_discipline`).
+- **`Cellule 3A-1` (`bench_adapter.py`, `v7_BiModel_DisciplineSkills`) & `Cellule 3A-2`** :
+  - `Baseline_Google` strictement inchangé.
+  - Pour `PLE_Hybrid_Harness`, identification `DISCIPLINE:` en Phase 1 (`google/gemini-3.8-flash`) et injection unique de la skill correspondante à l'entrée en Phase 2 (`google/gemini-4-argon` / `claude-opus-5.5`), avec trace `[SKILL_ROUTER]` et métadonnées `selected_discipline` / `selected_skill`.
+  - Maintien de `max_calls=150`, `budget_sec=3000`, `ROAD_CLEARANCE_GATE` et `GRADER_ACCEPTANCE_GATE`.
+- **Validation sans modèle** : `Cellule 3A-0`, `3A-1`, `3A-2`, `Préflight` et `Cellule 44` exécutées avec succès (`Draft saved`, `61` cellules). Prêt pour la relance 3B après 16h30.
+
+## Ajout de la cascade d'extraction PDF à 2 niveaux (`extract_pdf_cascade`)
+
+- **Codebase local** :
+  - Vérification de compatibilité et ajout de `pdfplumber==0.11.11` sous Python 3.11.9 ([`pyproject.toml`](../pyproject.toml)).
+  - Implémentation de `extract_pdf_cascade` dans [`src/tools.py`](../src/tools.py), exposée dans [`harness.py`](../harness.py) et [`src/prompt.py`](../src/prompt.py) :
+    - **Niveau 1 (chemin rapide, 100 % CPU, hors-ligne)** : extraction texte (`pymupdf`) + tableaux vectoriels convertis en Markdown (`pdfplumber`, avec repli natif `find_tables()`).
+    - **Niveau 2 (fallback ciblé limité à `1–3` pages signalées)** : déclenché automatiquement sur les pages scannées (visuels sans couche texte) ou à encodage CID/Unicode corrompu, via conversion `docling` par `page_range` (si disponible hors-ligne) et rendu PNG `200 dpi` dans `.ple_scratch/pdf_renders/`.
+  - Tests unitaires ([`tests/test_pdf_cascade.py`](../tests/test_pdf_cascade.py)) : **`31 passed, 2 skipped`** sous `uv run pytest tests/ -q`.
+- **Synchronisation Kaggle (`harness-ab-test`, sans appel modèle)** :
+  - `pdfplumber` ajouté à la cellule `setup` ; `extract_pdf_cascade` synchronisé dans `/kaggle/working/google_agent_harness` (`Cellule 3A-0`) et `bench_adapter.py` (`Cellule 3A-1`, pour `PLE_Hybrid_Harness` uniquement ; `Baseline_Google` inchangé).
+  - Préflight et smoke test (`Cellule 44` : `Cascade PDF OK : vector_level2=[] scan_level2=[1] method=pymupdf_png_render`) validés (`Draft saved`).
+
+## Run 3B `v7_BiModel_DisciplineSkills` + `extract_pdf_cascade` (`8d632293…`, 10 décembre 2026)
+
+- **Expérience** : `8d6322930b424c25b455a68ad65c54a6` (`data-center-site-model`, `max_calls=150`, `budget_sec=3000`, `GRADER_ACCEPTANCE_GATE` actif, `3` runs appariés).
+- **Résultats** :
+  - **Run 1 (complet)** :
+    - `Baseline_Google` : `GRADED` / `FEASIBLE` / `1.0` (`17/17`), **`100` appels** (`gemini-3.8-flash`), **`1495,394 s`**, `GEOM=2` (`ROAD_CLEARANCE_FAIL`), `GRADER=0`.
+    - `PLE_Hybrid_Harness` (`v7`) : `GRADED` / `FEASIBLE` / `1.0` (`17/17`), **`18` appels** (Phase 1 : `2` `gemini-3.8-flash` ; Phase 2 : `16` `gemini-4-argon`, skill `civil` / `ple-civil-engineering`), **`492,855 s`**, **`GEOM=0`, `GRADER=0`** (−82 % d'appels, −67 % de durée vs baseline).
+  - **Runs 2 et 3** : bloqués par le plafond quotidien Kaggle (`10,00 $ / jour`, monté à `9,70–9,94 $`) avec `403 PermissionDeniedError` basé sur l'estimation `max_output_tokens` (`$0.543` / `$0.314` pour baseline, `$1.365` / `$1.349` pour `gemini-4-argon`).
+- **Décisions pour la suite** :
+  - Plafonner `max_output_tokens` (ex. `8192` ou `16384`) pour réduire la réservation de quota par appel.
+  - **Contrainte de compétition** : pour la soumission officielle, la compétition exige de choisir **un seul modèle** pour les flux multi-agents (rôles Phase 1 / Phase 2 conservés, mais exécutés sur le même modèle).
+
+## Règles de compétition (`AGENTS.md`), conformité mono-modèle & `adk-ple-harness`
+
+- **Création de [`AGENTS.md`](../AGENTS.md)** :
+  - Consignation des règles officielles PLE : modèle unique via proxy (`submission.yaml`), interdiction du *grader-in-the-loop* en évaluation officielle, anti-fuite (29 tâches publiques uniquement), `< 1 GiB` / `no-network`, et plafonnement `max_output_tokens` (`8192` ou `16384`).
+- **Mise en conformité du harnais principal ([`harness.py`](../harness.py), [`serve.py`](../serve.py))** :
+  - `run_bi_model_agent` utilise par défaut le même modèle pour les deux phases (`reasoning_model=None` -> `exploration_model`).
+  - `max_tokens=max_output_tokens` (`8192`) ajouté à tous les appels `client.chat.completions.create(...)`.
+  - `serve.py` branché sur `run_bi_model_agent` en mode mono-modèle (`max_calls=150`, `budget_sec=3000`, `max_output_tokens=8192`).
+  - Validation locale : **`31 passed, 2 skipped`** (`uv run --no-sync pytest tests/ -q`).
+- **Mise à niveau de [`adk-ple-harness`](../adk-ple-harness/)** :
+  - `MAX_CALLS=150` par défaut (`serve_adk.py`) et plafonnement `MAX_OUTPUT_TOKENS=8192` dans `build_model` (`app/agent.py`).
+  - Installation de `pymupdf` et `pdfplumber` ; ajout de `extract_pdf_cascade` dans `app/tools.py` (`EXPLORER_TOOLS` et `ALL_TOOLS`).
+  - Intégration de `app/skill_router.py` et des 4 skills d'ingénierie dans `create_engineer` (`app/agent.py`).
+  - Validation locale : **`13 passed`** (`uv run --directory adk-ple-harness --no-sync pytest tests/unit/ -q`).
+
+
+---
+
+# Note quotidienne – 11 décembre 2026
+
+## Suppression du grader-in-the-loop (local & Kaggle)
+
+- **Notebook Kaggle [`harness-ab-test`](https://www.kaggle.com/code/chris36/harness-ab-test/edit)** (`Draft saved`, aucun run payant lancé) :
+  - Désactivation de `GRADER_ACCEPTANCE_GATE` dans les cellules `19` (`3A-1` / `bench_adapter.py`), `21` (`3A-2`), `22`, `24`, `26` (`3B`) et `43` (`Préflight`).
+  - Maintien des contrôles locaux indépendants (`ROAD_CLEARANCE_GATE` et validation IFC de base) ; le grader officiel reste strictement post-run.
+- **Garde locale ([`tests/test_no_grader_in_the_loop.py`](../tests/test_no_grader_in_the_loop.py))** :
+  - Vérifie qu'aucun fichier de `harness.py`, `serve.py`, `src/` ou `adk-ple-harness/app/` ne référence `GRADER_ACCEPTANCE_GATE`, `grader_checker`, `frontier_eval` ou `grader_in_the_loop`.
+
+## Ajout de la mémoire de travail intra-tâche (`WorkingMemory`)
+
+- **Module [`src/working_memory.py`](../src/working_memory.py)** :
+  - Mémoire de travail isolée par workspace (`.ple_scratch/working_memory.json`) : suivi des fichiers inspectés, faits extraits, contraintes actives (filtrage automatique des clauses `CANCELLED` / `SUPERSEDED`), historique des 10 derniers essais / rejets de gardes locaux, et résumé compact `to_prompt_summary()`.
+- **Tests ([`tests/test_working_memory.py`](../tests/test_working_memory.py))** :
+  - Suite complète validée : `35 passed, 2 skipped` sous `uv run --no-sync pytest tests/ -q`.

@@ -20,6 +20,7 @@ from src.prompt import (
     REASONING_SYSTEM_PROMPT,
 )
 from src.skill_router import build_phase2_system_prompt
+from src.working_memory import WorkingMemory
 from src.tools import (
     list_workspace_files,
     read_workspace_file,
@@ -348,6 +349,7 @@ async def run_agent(
     client: Any,
     model: str,
     max_turns: int = 120,
+    max_output_tokens: int = 8192,
 ) -> str:
     """Boucle d'exécution principale compatible avec taskbridge et les tests synthétiques."""
     if hasattr(session, "time_left"):
@@ -373,6 +375,9 @@ async def run_agent(
         config.SCRATCH_DIR = tmp_scratch
 
     config.SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
+    # Mémoire de travail intra-tâche isolée par workspace
+    memory = WorkingMemory(work_dir)
+    memory.load()
     indexer = DocumentMetadataIndexer(config.ENVIRONMENT_DIR)
     project_index = indexer.build_index() if local_exists else {"total_files": 0, "files": []}
     initial_files = {f["rel_path"] for f in project_index.get("files", [])}
@@ -447,6 +452,7 @@ Avant de conclure, assure-toi que tous les livrables demandés ont été génér
             messages=messages,
             tools=tools_schema,
             tool_choice="auto",
+            max_tokens=max_output_tokens,
         )
         choice = response.choices[0]
         msg = choice.message
@@ -554,16 +560,19 @@ async def run_bi_model_agent(
     session: Any,
     client: Any,
     exploration_model: str = "gemini-3.8-flash",
-    reasoning_model: str = "gemini-3.8-flash",
+    reasoning_model: Optional[str] = None,
     max_calls: int = 150,
     phase1_max_calls: int = 25,
     budget_sec: int = 3000,
+    max_output_tokens: int = 8192,
 ) -> Dict[str, Any]:
     """
-    @definition : exécute le harnais bi-modèle (Phase 1 exploration -> Phase 2 optimisation + skill)
-    @args/params : session, client, exploration_model (str), reasoning_model (str), max_calls (int), phase1_max_calls (int), budget_sec (int)
+    @definition : exécute le harnais multi-phase (Phase 1 exploration -> Phase 2 optimisation + skill)
+    @args/params : session, client, exploration_model, reasoning_model, max_calls, phase1_max_calls, budget_sec, max_output_tokens
     @return : Dict[str, Any] bilan {'final_message', 'discipline', 'skill_name', 'phase1_calls', 'phase2_calls'}
     """
+    # Conformité AGENTS.md : par défaut, les deux phases utilisent le même modèle unique
+    effective_reasoning_model = reasoning_model or exploration_model
     # initialisation du workspace et de l'index documentaire
     start_time = time.time()
     raw_workdir = getattr(session, "workdir", None) or os.getcwd()
@@ -579,6 +588,9 @@ async def run_bi_model_agent(
     if not local_exists:
         config.SCRATCH_DIR = Path(tempfile.mkdtemp(prefix="ple_scratch_"))
     config.SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
+    # Mémoire de travail intra-tâche isolée par workspace
+    memory = WorkingMemory(work_dir)
+    memory.load()
 
     indexer = DocumentMetadataIndexer(config.ENVIRONMENT_DIR)
     project_index = (
@@ -618,6 +630,7 @@ async def run_bi_model_agent(
             messages=p1_messages,
             tools=phase1_tools,
             tool_choice="auto",
+            max_tokens=max_output_tokens,
         )
         msg = resp.choices[0].message
         t_calls = getattr(msg, "tool_calls", None)
@@ -676,7 +689,8 @@ async def run_bi_model_agent(
             "role": "user",
             "content": (
                 f"Énoncé de la tâche :\n{instruction}\n\n"
-                f"Synthèse structurée Phase 1 :\n{exploration_summary or '(aucune)'}"
+                f"Synthèse structurée Phase 1 :\n{exploration_summary or '(aucune)'}\n\n"
+                f"{memory.to_prompt_summary()}"
             ),
         },
     ]
@@ -688,10 +702,11 @@ async def run_bi_model_agent(
             raise AgentError("Maximum execution time budget exceeded.")
         phase2_calls += 1
         resp = await client.chat.completions.create(
-            model=reasoning_model,
+            model=effective_reasoning_model,
             messages=p2_messages,
             tools=all_tools,
             tool_choice="auto",
+            max_tokens=max_output_tokens,
         )
         choice = resp.choices[0]
         msg = choice.message

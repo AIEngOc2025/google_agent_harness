@@ -27,6 +27,7 @@ from google.adk.models.lite_llm import LiteLlm
 from google.adk.workflow import Workflow
 from google.genai import types
 
+from app.skill_router import build_phase2_system_prompt
 from app.tools import ALL_TOOLS, EXPLORER_TOOLS
 
 DEFAULT_MODEL = "gemini-3.8-flash"
@@ -43,6 +44,9 @@ Outils disponibles :
 3. write_workspace_file(path, content) : rédige un livrable ou un script.
 4. execute_command(command, timeout_sec) : exécute une commande bash ou Python \
 (calculs déterministes, inspection PDF/XLSX/IFC).
+5. extract_pdf_cascade(file_path, start_page, end_page) : cascade PDF à 2 \
+niveaux (texte + tableaux Markdown via PyMuPDF/pdfplumber, fallback ciblé \
+Docling/PNG sur 1-3 pages scannées).
 
 Protocole obligatoire :
 - Phase 1 (Inspection) : lister les fichiers et ignorer les distracteurs \
@@ -67,8 +71,8 @@ signalant et en écartant les fichiers distracteurs (old, draft, obsolete, \
 archive, superseded, cancelled).
 2. Lire les instructions principales et extraire les paramètres numériques, \
 tables, contraintes strictes et chemins exacts des livrables attendus \
-(via read_workspace_file ou un script Python en lecture seule dans execute_command \
-pour les PDF/Excel/IFC).
+(via read_workspace_file, extract_pdf_cascade pour les PDF/tableaux, ou un \
+script Python en lecture seule dans execute_command pour Excel/IFC).
 3. Produire une synthèse structurée et concise indiquant :
    - DISCIPLINE: <civil|electrical|mechanical|structural>
    - Chemins des fichiers sources valides vs distracteurs
@@ -131,6 +135,7 @@ def build_model(
         or os.environ.get("OPENAI_API_KEY")
         or "sk-placeholder"
     )
+    max_output_tokens = int(os.environ.get("MAX_OUTPUT_TOKENS", "8192"))
     if base_url:
         # préfixage openai/ requis par LiteLlm pour un endpoint OpenAI-compatible
         litellm_model = (
@@ -142,12 +147,16 @@ def build_model(
             model=litellm_model,
             api_base=base_url,
             api_key=api_key,
+            max_tokens=max_output_tokens,
         )
 
     # repli sur Gemini natif si aucun proxy OpenAI-compatible n'est configuré
     return Gemini(
         model=resolved_name,
         retry_options=types.HttpRetryOptions(attempts=3),
+        generate_content_config=types.GenerateContentConfig(
+            max_output_tokens=max_output_tokens,
+        ),
     )
 
 
@@ -194,22 +203,30 @@ def create_explorer(
 
 def create_engineer(
     model_factory: Callable[[str | None], Any] | None = None,
+    task_instruction: str = "",
+    domain_hint: str | None = None,
 ) -> Agent:
     """
     @definition : crée le sous-agent ingénieur (Phase 2) pour le workflow bi-agent
-    @args/params : model_factory (Callable | None) fabrique de modèle optionnelle pour les tests
+    @args/params : model_factory, task_instruction (str), domain_hint (str | None)
     @return : Agent instance de résolution et génération des livrables
     """
+    # Conformité AGENTS.md : par défaut, la Phase 2 réutilise le même modèle unique
     reasoning_model = (
         os.environ.get("REASONING_MODEL")
         or os.environ.get("MODEL_NAME")
         or DEFAULT_MODEL
     )
+    routed = build_phase2_system_prompt(
+        base_prompt=ENGINEER_INSTRUCTION,
+        instruction=task_instruction,
+        domain_hint=domain_hint or os.environ.get("PLE_DOMAIN"),
+    )
     return Agent(
         name="engineer",
         model=build_model(reasoning_model, model_factory=model_factory),
         description="Calcule la solution déterministe, génère et vérifie les livrables.",
-        instruction=ENGINEER_INSTRUCTION,
+        instruction=routed["system_prompt"],
         tools=ALL_TOOLS,
     )
 

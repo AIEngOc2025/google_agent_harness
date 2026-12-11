@@ -5,7 +5,7 @@ from pathlib import Path
 from openai import AsyncOpenAI
 
 import taskbridge
-from harness import run_agent
+from harness import run_bi_model_agent
 
 # Lecture des variables d'environnement officielles du serveur PLE (et fallback OpenAI)
 MODEL_NAME = os.environ.get("MODEL_NAME") or os.environ.get("MODEL") or "gemini-3.8-flash"
@@ -33,8 +33,19 @@ async def solve(session: taskbridge.Session) -> str:
     api_key = os.environ.get("MODEL_API_KEY") or os.environ.get("OPENAI_API_KEY") or MODEL_API_KEY
 
     active_client = AsyncOpenAI(base_url=base_url, api_key=api_key)
-    max_turns = int(os.environ.get("MAX_TURNS", "120"))
-    return await run_agent(session, active_client, model, max_turns=max_turns)
+    max_calls = int(os.environ.get("MAX_CALLS", os.environ.get("MAX_TURNS", "150")))
+    budget_sec = int(os.environ.get("BUDGET_SEC", "3000"))
+    max_output_tokens = int(os.environ.get("MAX_OUTPUT_TOKENS", "8192"))
+    result = await run_bi_model_agent(
+        session=session,
+        client=active_client,
+        exploration_model=model,
+        reasoning_model=model,
+        max_calls=max_calls,
+        budget_sec=budget_sec,
+        max_output_tokens=max_output_tokens,
+    )
+    return str(result["final_message"])
 
 
 def main() -> None:

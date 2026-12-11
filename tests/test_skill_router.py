@@ -1,0 +1,209 @@
+"""Tests unitaires du routeur de skills par discipline et du harnais bi-modèle."""
+
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Dict, List
+
+import pytest
+import yaml
+
+from eval.synthetic import ScriptedMessage, SyntheticSession
+from harness import run_bi_model_agent
+from src.skill_router import (
+    DISCIPLINE_NAMES,
+    build_phase2_system_prompt,
+    detect_engineering_discipline,
+    load_discipline_skill,
+)
+
+
+def test_all_four_engineering_skills_load_cleanly() -> None:
+    """
+    @definition : vérifie que les 4 fichiers SKILL.md se chargent sans frontmatter YAML
+    @args/params : aucun
+    @return : None
+    """
+    # parcours des 4 disciplines canoniques
+    for discipline, expected_name in DISCIPLINE_NAMES.items():
+        body = load_discipline_skill(discipline)
+        assert not body.startswith("---")
+        assert expected_name in body
+        assert "Checklist déterministe pré-`finish`" in body
+
+
+def test_unknown_discipline_raises_value_error() -> None:
+    """
+    @definition : vérifie qu'une discipline invalide lève ValueError
+    @args/params : aucun
+    @return : None
+    """
+    # test de rejet explicite
+    with pytest.raises(ValueError):
+        load_discipline_skill("aerospace")
+
+
+def test_catalog_29_public_tasks_classify_into_expected_disciplines() -> None:
+    """
+    @definition : vérifie la détection lexicale sur les 29 tâches publiques de dev_set.yaml
+    @args/params : aucun
+    @return : None
+    """
+    # chargement du catalogue officiel des 29 tâches
+    catalog = yaml.safe_load(Path("eval/dev_set.yaml").read_text(encoding="utf-8"))
+    tasks = catalog["tasks"]
+    assert len(tasks) == 29
+
+    domain_map = {
+        "Civil engineering": "civil",
+        "Electrical engineering": "electrical",
+        "Mechanical engineering": "mechanical",
+        "Structural engineering": "structural",
+    }
+
+    # classification purement lexicale (sans domain_hint) à partir du titre et des livrables
+    mismatches: List[str] = []
+    for task in tasks:
+        expected = domain_map[task["domain"]]
+        detected = detect_engineering_discipline(
+            instruction=f"{task['id']} — {task['title']}",
+            file_paths=task.get("deliverables", []),
+        )
+        if detected != expected:
+            mismatches.append(f"{task['id']}: attendu={expected}, obtenu={detected}")
+
+    assert mismatches == []
+
+
+def test_phase1_tag_and_domain_hint_precedence() -> None:
+    """
+    @definition : vérifie la priorité de domain_hint puis de la balise DISCIPLINE de Phase 1
+    @args/params : aucun
+    @return : None
+    """
+    # priorité à la balise produite par l'explorateur Phase 1
+    routed = build_phase2_system_prompt(
+        base_prompt="BASE",
+        instruction="Generic task statement",
+        exploration_summary="DISCIPLINE: electrical\nTables extraites : 32 circuits.",
+    )
+    assert routed["discipline"] == "electrical"
+    assert routed["skill_name"] == "ple-electrical-engineering"
+    assert "SKILL SPÉCIALISÉE ACTIVÉE : ple-electrical-engineering" in routed["system_prompt"]
+
+    # priorité supérieure de domain_hint explicite
+    overridden = build_phase2_system_prompt(
+        base_prompt="BASE",
+        instruction="Generic task statement",
+        exploration_summary="DISCIPLINE: electrical",
+        domain_hint="Structural engineering",
+    )
+    assert overridden["discipline"] == "structural"
+
+
+def test_bi_model_agent_routes_phase1_and_injects_skill_in_phase2(
+    tmp_path: Path,
+) -> None:
+    """
+    @definition : teste le routage Phase 1 (modèle rapide) -> Phase 2 (modèle fort + skill)
+    @args/params : tmp_path (Path) répertoire temporaire pytest
+    @return : None
+    """
+    # création d'un fichier d'entrée dans le workspace temporaire
+    (tmp_path / "input.json").write_text(
+        json.dumps({"roof_shear_kips": 120}), encoding="utf-8"
+    )
+    session = SyntheticSession(
+        tmp_path,
+        "Compute roof diaphragm shears and shear-wall loads for wind.",
+    )
+
+    class BiModelMock:
+        """Client simulé enregistrant le modèle et le prompt système de chaque appel."""
+
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=self)
+            self.recorded: List[Dict[str, Any]] = []
+
+        async def create(self, **kwargs: Any) -> Any:
+            call_idx = len(self.recorded)
+            self.recorded.append(
+                {
+                    "model": kwargs["model"],
+                    "system": kwargs["messages"][0]["content"],
+                    "tool_names": [t["function"]["name"] for t in kwargs["tools"]],
+                }
+            )
+            if call_idx == 0:
+                # Phase 1 : lecture d'un fichier d'entrée par le modèle rapide
+                msg = ScriptedMessage(
+                    call={
+                        "id": "p1_read",
+                        "type": "function",
+                        "function": {
+                            "name": "read_file",
+                            "arguments": json.dumps({"path": "input.json"}),
+                        },
+                    },
+                    content=None,
+                )
+            elif call_idx == 1:
+                # Phase 1 : synthèse structurée identifiant la discipline structure
+                msg = ScriptedMessage(
+                    content="DISCIPLINE: structural\nCharge vent = 120 kips."
+                )
+            elif call_idx == 2:
+                # Phase 2 : écriture du livrable par le modèle à fort raisonnement
+                msg = ScriptedMessage(
+                    call={
+                        "id": "p2_write",
+                        "type": "function",
+                        "function": {
+                            "name": "write_file",
+                            "arguments": json.dumps(
+                                {
+                                    "path": "result.json",
+                                    "content": json.dumps({"ok": True}),
+                                }
+                            ),
+                        },
+                    },
+                    content=None,
+                )
+            else:
+                # Phase 2 : conclusion après génération du livrable
+                msg = ScriptedMessage(content="Optimisation structurelle terminée.")
+
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=msg, finish_reason="stop")],
+                usage=None,
+            )
+
+    mock_client = BiModelMock()
+    result = asyncio.run(
+        run_bi_model_agent(
+            session=session,
+            client=mock_client,
+            exploration_model="google/gemini-3.8-flash",
+            reasoning_model="google/gemini-4-argon",
+            max_calls=150,
+            budget_sec=3000,
+        )
+    )
+
+    # vérifications du routage bi-modèle et de l'injection de la skill structure
+    assert result["discipline"] == "structural"
+    assert result["skill_name"] == "ple-structural-engineering"
+    assert result["phase1_calls"] == 2
+    assert result["phase2_calls"] == 2
+    assert [c["model"] for c in mock_client.recorded] == [
+        "google/gemini-3.8-flash",
+        "google/gemini-3.8-flash",
+        "google/gemini-4-argon",
+        "google/gemini-4-argon",
+    ]
+    assert "write_file" not in mock_client.recorded[0]["tool_names"]
+    assert "write_file" in mock_client.recorded[2]["tool_names"]
+    assert "ple-structural-engineering" in mock_client.recorded[2]["system"]
+    assert (tmp_path / "result.json").is_file()
