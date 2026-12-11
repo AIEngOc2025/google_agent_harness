@@ -564,3 +564,15 @@ contrôleur et du vérificateur reste donc non démontrée.
 - **Mémoire de travail intra-tâche (`src/working_memory.py`, `tests/test_working_memory.py`)** :
   - État structuré isolé par workspace (`.ple_scratch/working_memory.json`) : fichiers inspectés, faits extraits, contraintes actives (purge `CANCELLED`/`SUPERSEDED`), historique plafonné des 10 derniers essais/rejets de gardes, et résumé compact `to_prompt_summary()`.
   - Validation locale : `35 passed, 2 skipped` (`uv run --no-sync pytest tests/ -q`).
+
+### Pilote GPU Kaggle `gemma4:e4b`, gate `IfcBuilding` & bonnes pratiques (11 décembre 2026)
+
+- **Pilote GPU hors quota IA ([`harness-gpu-gemma4-test`](https://www.kaggle.com/code/chris36/harness-gpu-gemma4-test/edit), `GPU T4 x2`)** :
+  - Serveur local **Ollama (`gemma4:e4b`)** retenu après échec `vLLM` sur T4 (limite 64 Ko *shared memory* en `TRITON_ATTN` et `NotImplementedError` KV sharing en `FLEX_ATTENTION`).
+  - Exécution mono-modèle bi-agent sur `data-center-site-model` (`14` appels Phase 1, `5` appels Phase 2) suivie d'un grading **strictement post-run** (`evaluate.py`) : verdict `EXTRACTION_FAILED` (`combined_score: 0.0`, `gate_errors: ["file:no_buildings"]`).
+- **Correctifs d'ingénierie** :
+  - [`src/skill_router.py`](../src/skill_router.py) : renforcement des ancres civiles IFC (`model.ifc`, `ifc_contract`, `ifcsite`, `berm`) et garde-fou lexical contre un mauvais tag Phase 1 (`test_site_design_ifc_overrides_misclassified_phase1_tag`).
+  - [`harness.py`](../harness.py) & [`scripts/run_kaggle_gpu_gemma4.py`](../scripts/run_kaggle_gpu_gemma4.py) : persistance effective de `.ple_scratch/working_memory.json` et résolution automatique de `environment/filesystem/<subdir>`.
+  - [`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py) : ajout de `DeliverablePackager._check_ifc_buildings()` bloquant tout `.ifc` sans entité `IfcBuilding` avant `finish` (`test_deliverable_packager_requires_ifc_building` dans [`tests/test_ifc_synthetic.py`](../tests/test_ifc_synthetic.py)).
+  - Validation locale : **`37 passed, 2 skipped`** (`uv run --no-sync pytest tests/ -q`).
+- **Référentiel d'ingénierie** : [`BONNES_PRATIQUES_INGENIERIE_AGENTS.md`](../BONNES_PRATIQUES_INGENIERIE_AGENTS.md) rédigé et déployé dans `~/.antigravity/` et `~/.gemini/config/rules/`.

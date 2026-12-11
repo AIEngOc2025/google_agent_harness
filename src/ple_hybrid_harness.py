@@ -175,13 +175,41 @@ class DeliverablePackager:
         self.output_dir = Path(output_dir)
         self.initial_files: Set[str] = set(initial_files) if initial_files else set()
 
+    @staticmethod
+    def _check_ifc_buildings(ifc_path: Path) -> Optional[str]:
+        """
+        @definition : Vérifie qu'un fichier IFC contient au moins une entité IfcBuilding.
+        @args/params : ifc_path (Path) - chemin vers le fichier .ifc à inspecter.
+        @return : Optional[str] - message d'erreur ou None si valide.
+        """
+        if not ifc_path.exists() or ifc_path.stat().st_size == 0:
+            return f"{ifc_path.name}: empty or missing IFC file"
+        try:
+            import ifcopenshell
+
+            # Ouverture via ifcopenshell pour vérifier la présence d'entités IfcBuilding
+            model = ifcopenshell.open(str(ifc_path))
+            if not model.by_type("IfcBuilding"):
+                return f"{ifc_path.name}: no IfcBuilding entities"
+            return None
+        except ImportError:
+            # Repli textuel si ifcopenshell n'est pas installé
+            text = ifc_path.read_text(encoding="utf-8", errors="ignore").upper()
+            if "IFCBUILDING(" not in text:
+                return f"{ifc_path.name}: no IfcBuilding entities"
+            return None
+        except Exception as exc:
+            return f"{ifc_path.name}: invalid IFC ({exc})"
+
     def validate_deliverables(
         self, expected_files: Optional[List[str]] = None
     ) -> Dict[str, Any]:
         """
-        Vérifie la présence et la taille (> 0 octet) des livrables attendus,
-        ou détecte automatiquement les nouveaux fichiers créés hors dossiers cachés.
+        @definition : Vérifie présence, taille (> 0) et entités IfcBuilding des livrables.
+        @args/params : expected_files (Optional[List[str]]) - chemins attendus éventuels.
+        @return : Dict[str, Any] - bilan de validation incluant ifc_errors.
         """
+        ifc_errors: List[str] = []
         if expected_files:
             status: Dict[str, Any] = {}
             all_valid = True
@@ -190,6 +218,11 @@ class DeliverablePackager:
                 exists = target_path.exists() and target_path.is_file()
                 size = target_path.stat().st_size if exists else 0
                 is_valid = exists and size > 0
+                if is_valid and target_path.suffix.lower() == ".ifc":
+                    err = self._check_ifc_buildings(target_path)
+                    if err:
+                        is_valid = False
+                        ifc_errors.append(err)
                 status[file_name] = {
                     "exists": exists,
                     "size_bytes": size,
@@ -197,7 +230,11 @@ class DeliverablePackager:
                 }
                 if not is_valid:
                     all_valid = False
-            return {"all_valid": all_valid, "details": status}
+            return {
+                "all_valid": all_valid,
+                "details": status,
+                "ifc_errors": ifc_errors,
+            }
 
         created_files: List[str] = []
         if self.output_dir.exists():
@@ -211,7 +248,23 @@ class DeliverablePackager:
                 if rel_str not in self.initial_files and path.stat().st_size > 0:
                     created_files.append(rel_str)
 
+        # Contrôle déterministe des IFC créés ou du livrable submission/model.ifc
+        ifc_targets = [
+            self.output_dir / rel
+            for rel in created_files
+            if rel.lower().endswith(".ifc")
+        ]
+        default_ifc = self.output_dir / "submission" / "model.ifc"
+        if default_ifc.is_file() and default_ifc not in ifc_targets:
+            ifc_targets.append(default_ifc)
+        for ifc_file in ifc_targets:
+            err = self._check_ifc_buildings(ifc_file)
+            if err:
+                ifc_errors.append(err)
+
+        all_valid = len(created_files) > 0 and not ifc_errors
         return {
-            "all_valid": len(created_files) > 0,
+            "all_valid": all_valid,
             "created_files": created_files,
+            "ifc_errors": ifc_errors,
         }

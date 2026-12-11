@@ -773,19 +773,25 @@ async def run_bi_model_agent(
         if local_exists and config.STRICT_SAFETY_GATE_G:
             audit = packager.validate_deliverables()
             if not audit["all_valid"]:
+                ifc_err_msg = "; ".join(audit.get("ifc_errors", []))
+                reason_msg = (
+                    f"Gate IFC rejetée : {ifc_err_msg}"
+                    if ifc_err_msg
+                    else "Aucun livrable non vide détecté."
+                )
                 memory.record_attempt(
                     phase2_calls,
                     "deliverable_gate",
                     "REJECTED",
-                    "Aucun livrable non vide détecté.",
+                    reason_msg,
                 )
                 memory.save()
                 p2_messages.append(
                     {
                         "role": "user",
                         "content": (
-                            "[BLOCAGE LIVRABLES] Aucun livrable non vide détecté. "
-                            "Génère les fichiers demandés avant de conclure."
+                            f"[BLOCAGE LIVRABLES] {reason_msg} "
+                            "Génère des livrables conformes (avec entités IfcBuilding pour un .ifc) avant de conclure."
                         ),
                     }
                 )

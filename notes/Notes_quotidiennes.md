@@ -676,3 +676,15 @@ variantes.
   - Mémoire de travail isolée par workspace (`.ple_scratch/working_memory.json`) : suivi des fichiers inspectés, faits extraits, contraintes actives (filtrage automatique des clauses `CANCELLED` / `SUPERSEDED`), historique des 10 derniers essais / rejets de gardes locaux, et résumé compact `to_prompt_summary()`.
 - **Tests ([`tests/test_working_memory.py`](../tests/test_working_memory.py))** :
   - Suite complète validée : `35 passed, 2 skipped` sous `uv run --no-sync pytest tests/ -q`.
+
+## Pilote GPU Kaggle (`harness-gpu-gemma4-test`, `gemma4:e4b`) & améliorations continues
+
+- **Notebook Kaggle [`harness-gpu-gemma4-test`](https://www.kaggle.com/code/chris36/harness-gpu-gemma4-test/edit)** (`GPU T4 x2`, 0 \$ de quota IA, sans *grader-in-the-loop*) :
+  - Infrastructure validée avec **Ollama + `gemma4:e4b`** (`vLLM` écarté sur T4 à cause de la limite 64 Ko *shared memory* et de l'absence de support KV sharing sur `FLEX_ATTENTION`).
+  - Pilote exécuté sur `data-center-site-model` (`14` appels Phase 1, `5` appels Phase 2) ; évaluation officielle **post-run** : `EXTRACTION_FAILED` (`combined_score: 0.0`, `gate_errors: ["file:no_buildings"]`).
+- **Corrections appliquées (boucle *Gates → Skills*)** :
+  - **Routage civil IFC ([`src/skill_router.py`](../src/skill_router.py))** : ajout d'ancres IFC/site-design (`model.ifc`, `ifc_contract`, `ifcsite`, `berm`) et priorité lexicale forte contre une balise `DISCIPLINE:` erronée en Phase 1.
+  - **Persistance `WorkingMemory` ([`harness.py`](../harness.py)) & résolution workspace ([`scripts/run_kaggle_gpu_gemma4.py`](../scripts/run_kaggle_gpu_gemma4.py))** : sauvegarde effective de `.ple_scratch/working_memory.json` aux transitions de phase/rejets et résolution automatique de `environment/filesystem/<subdir>`.
+  - **Gate déterministe `IfcBuilding` ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py))** : `DeliverablePackager._check_ifc_buildings` rejette tout `.ifc` sans entité `IfcBuilding` avant la clôture de Phase 2 (`tests/test_ifc_synthetic.py` étendu ; suite locale : **`37 passed, 2 skipped`**).
+- **Documentation & règles globales** :
+  - Création de [`BONNES_PRATIQUES_INGENIERIE_AGENTS.md`](../BONNES_PRATIQUES_INGENIERIE_AGENTS.md) (4 couches *Learn / Guard / Review / Score* issues de *Google Cloud Tech*), copié dans `~/.antigravity/` et `~/.gemini/config/rules/`.
