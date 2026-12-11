@@ -576,3 +576,12 @@ contrôleur et du vérificateur reste donc non démontrée.
   - [`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py) : ajout de `DeliverablePackager._check_ifc_buildings()` bloquant tout `.ifc` sans entité `IfcBuilding` avant `finish` (`test_deliverable_packager_requires_ifc_building` dans [`tests/test_ifc_synthetic.py`](../tests/test_ifc_synthetic.py)).
   - Validation locale : **`37 passed, 2 skipped`** (`uv run --no-sync pytest tests/ -q`).
 - **Référentiel d'ingénierie** : [`BONNES_PRATIQUES_INGENIERIE_AGENTS.md`](../BONNES_PRATIQUES_INGENIERIE_AGENTS.md) rédigé et déployé dans `~/.antigravity/` et `~/.gemini/config/rules/`.
+- **Circuit-breaker des gates locales (`01c11d1`)** :
+  - `_record_gate_rejection()` avec `max_gate_rejections=3` dans [`harness.py`](../harness.py) lève `AgentError` après 3 rejets consécutifs sans récupération par outil (`38 passed, 2 skipped` avec `test_bi_model_agent_stops_after_max_consecutive_gate_rejections`).
+- **Comparatif des pilotes GPU Kaggle hors quota IA (`harness-gpu-gemma4-test`, `GPU T4 x2`, `data-center-site-model`)** :
+
+| Modèle Ollama | Contexte (`num_ctx`) | Phase 1 / Fichiers inspectés | Comportement Phase 2 & Gate IFC | Résultat |
+|---|---|---|---|---|
+| `gemma4:e4b` | défaut | `11` appels (`Task.md`, `agent_view.json`), routé `civil` | `deliverable_gate` (`no IfcBuilding entities`) aux steps `130..139` | `AgentError` (budget `150`, avant `01c11d1`) / grader `0.0` |
+| `qwen2.5-coder:14b` | défaut (`4096`) | `1` appel (`[]`), routé `civil` | Aucun outil appelé ; 3 rejets consécutifs (`steps 1, 2, 3`) | Arrêt propre immédiat par circuit-breaker (`01c11d1`) |
+| `qwen3:14b` | `32768` | `3` appels (`agent_view.json`, `ifc_contract.md`, `example.ifc`, `model.ifc`), routé `civil` | Appels d'outils entre rejets (`steps 3, 18, 24, 28`), `model.ifc` (`1.2K`) rejeté (`no_buildings` puis `Unable to parse IFC SPF header`) | Bloqué proprement par la gate locale (aucun `model.ifc` invalide accepté) |

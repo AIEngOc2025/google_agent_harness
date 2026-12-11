@@ -688,3 +688,10 @@ variantes.
   - **Gate déterministe `IfcBuilding` ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py))** : `DeliverablePackager._check_ifc_buildings` rejette tout `.ifc` sans entité `IfcBuilding` avant la clôture de Phase 2 (`tests/test_ifc_synthetic.py` étendu ; suite locale : **`37 passed, 2 skipped`**).
 - **Documentation & règles globales** :
   - Création de [`BONNES_PRATIQUES_INGENIERIE_AGENTS.md`](../BONNES_PRATIQUES_INGENIERIE_AGENTS.md) (4 couches *Learn / Guard / Review / Score* issues de *Google Cloud Tech*), copié dans `~/.antigravity/` et `~/.gemini/config/rules/`.
+- **Circuit-breaker sur les gates ([`harness.py`](../harness.py), commit `01c11d1`)** :
+  - Ajout de `_record_gate_rejection()` et `max_gate_rejections=3` dans `run_bi_model_agent` (`AgentError` après 3 rejets consécutifs sans appel d'outil ; compteur réinitialisé dès qu'un outil est appelé).
+  - Test `test_bi_model_agent_stops_after_max_consecutive_gate_rejections` ajouté dans [`tests/test_skill_router.py`](../tests/test_skill_router.py) (`38 passed, 2 skipped`).
+- **Validation comparative sur GPU Kaggle (`harness-gpu-gemma4-test`, `T4 x2`, 0 \$ quota IA)** :
+  - `gemma4:e4b` (post-`c987c49`) : routage `civil` / `ple-civil-engineering` validé, `WorkingMemory` persistée, `deliverable_gate` déclenchée (`steps 130..139`), puis dépassement du budget `150` appels (`834,5 s`) avant l'ajout de `max_gate_rejections=3`.
+  - `qwen2.5-coder:14b` (post-`01c11d1`, contexte Ollama par défaut `4096`) : aucun appel d'outil, arrêt propre immédiat après 3 rejets (`steps 1, 2, 3`), validant le circuit-breaker.
+  - `qwen3:14b` (`OLLAMA_CONTEXT_LENGTH=32768`) : Phase 1 (`3` appels) inspectant `agent_view.json`, `docs/ifc_contract.md`, `docs/example.ifc`, `submission/model.ifc`, routage `civil`, et 4 tentatives Phase 2 (`steps 3, 18, 24, 28`) avec écriture de `submission/model.ifc` (`1.2K`) bloquées par la gate locale (`no IfcBuilding entities` puis `Unable to parse IFC SPF header`).
