@@ -223,3 +223,45 @@ def test_site_design_ifc_overrides_misclassified_phase1_tag() -> None:
         exploration_summary="DISCIPLINE: electrical\nMV cable lengths extracted.",
     )
     assert detected == "civil"
+
+
+def test_bi_model_agent_stops_after_max_consecutive_gate_rejections(
+    tmp_path: Path,
+) -> None:
+    """
+    @definition : vérifie l'arrêt anticipé après 3 rejets consécutifs de gate sans appel d'outil
+    @args/params : tmp_path (Path) - répertoire temporaire pytest
+    @return : None
+    """
+    from harness import AgentError
+
+    (tmp_path / "input.txt").write_text("dummy", encoding="utf-8")
+    session = SyntheticSession(tmp_path, "Build model.ifc site design.")
+
+    class StubbornClient:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(create=self.create)
+            )
+
+        async def create(self, **kwargs: Any) -> Any:
+            self.calls += 1
+            msg = ScriptedMessage(content="Terminé sans écrire de fichier.")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=msg, finish_reason="stop")],
+                usage=None,
+            )
+
+    client = StubbornClient()
+    with pytest.raises(AgentError, match="3 consecutive times"):
+        asyncio.run(
+            run_bi_model_agent(
+                session=session,
+                client=client,
+                max_calls=50,
+                max_gate_rejections=3,
+            )
+        )
+    # 1 appel Phase 1 + 3 appels Phase 2 rejetés -> arrêt immédiat à 4 appels
+    assert client.calls == 4

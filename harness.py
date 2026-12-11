@@ -556,6 +556,32 @@ EXPLORATION_TOOL_NAMES = {
 }
 
 
+def _record_gate_rejection(
+    memory: WorkingMemory,
+    phase2_calls: int,
+    action: str,
+    reason: str,
+    consecutive_rejections: int,
+    max_rejections: int,
+    p2_messages: List[Dict[str, Any]],
+    prompt_text: str,
+) -> int:
+    """
+    @definition : Enregistre un rejet de gate local et lève AgentError au-delà du plafond.
+    @args/params : memory, phase2_calls, action, reason, consecutive_rejections, max_rejections, p2_messages, prompt_text.
+    @return : int - nouveau compteur de rejets consécutifs.
+    """
+    memory.record_attempt(phase2_calls, action, "REJECTED", reason)
+    memory.save()
+    updated_count = consecutive_rejections + 1
+    if updated_count >= max_rejections:
+        raise AgentError(
+            f"Gate rejected {updated_count} consecutive times without tool recovery: {reason}"
+        )
+    p2_messages.append({"role": "user", "content": prompt_text})
+    return updated_count
+
+
 async def run_bi_model_agent(
     session: Any,
     client: Any,
@@ -565,10 +591,11 @@ async def run_bi_model_agent(
     phase1_max_calls: int = 25,
     budget_sec: int = 3000,
     max_output_tokens: int = 8192,
+    max_gate_rejections: int = 3,
 ) -> Dict[str, Any]:
     """
     @definition : exécute le harnais multi-phase (Phase 1 exploration -> Phase 2 optimisation + skill)
-    @args/params : session, client, exploration_model, reasoning_model, max_calls, phase1_max_calls, budget_sec, max_output_tokens
+    @args/params : session, client, exploration_model, reasoning_model, max_calls, phase1_max_calls, budget_sec, max_output_tokens, max_gate_rejections
     @return : Dict[str, Any] bilan {'final_message', 'discipline', 'skill_name', 'phase1_calls', 'phase2_calls'}
     """
     # Conformité AGENTS.md : par défaut, les deux phases utilisent le même modèle unique
@@ -656,6 +683,8 @@ async def run_bi_model_agent(
         p1_messages.append(rec)
 
         if t_calls:
+            # Réinitialisation du compteur de rejets dès qu'un outil est appelé
+            consecutive_gate_rejections = 0
             for tc in t_calls:
                 tc_id = tc["id"] if isinstance(tc, dict) else tc.id
                 tc_fn = tc["function"] if isinstance(tc, dict) else tc.function
@@ -716,6 +745,7 @@ async def run_bi_model_agent(
     ]
 
     phase2_calls = 0
+    consecutive_gate_rejections = 0
     remaining_calls = max(1, max_calls - phase1_calls)
     for _ in range(remaining_calls):
         if (time.time() - start_time) >= budget_sec:
@@ -753,6 +783,8 @@ async def run_bi_model_agent(
         p2_messages.append(rec)
 
         if t_calls:
+            # Réinitialisation du compteur de rejets dès qu'un outil est appelé
+            consecutive_gate_rejections = 0
             for tc in t_calls:
                 tc_id = tc["id"] if isinstance(tc, dict) else tc.id
                 tc_fn = tc["function"] if isinstance(tc, dict) else tc.function
@@ -779,42 +811,36 @@ async def run_bi_model_agent(
                     if ifc_err_msg
                     else "Aucun livrable non vide détecté."
                 )
-                memory.record_attempt(
-                    phase2_calls,
-                    "deliverable_gate",
-                    "REJECTED",
-                    reason_msg,
-                )
-                memory.save()
-                p2_messages.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            f"[BLOCAGE LIVRABLES] {reason_msg} "
-                            "Génère des livrables conformes (avec entités IfcBuilding pour un .ifc) avant de conclure."
-                        ),
-                    }
+                consecutive_gate_rejections = _record_gate_rejection(
+                    memory=memory,
+                    phase2_calls=phase2_calls,
+                    action="deliverable_gate",
+                    reason=reason_msg,
+                    consecutive_rejections=consecutive_gate_rejections,
+                    max_rejections=max_gate_rejections,
+                    p2_messages=p2_messages,
+                    prompt_text=(
+                        f"[BLOCAGE LIVRABLES] {reason_msg} "
+                        "Génère des livrables conformes (avec entités IfcBuilding pour un .ifc) avant de conclure."
+                    ),
                 )
                 continue
             gate_report = config.SCRATCH_DIR / "gate_report.json"
             if gate_report.exists():
                 gate = verifier.verify_hard_constraints()
                 if not gate["passed"]:
-                    memory.record_attempt(
-                        phase2_calls,
-                        "safety_gate",
-                        "REJECTED",
-                        str(gate["reason"]),
-                    )
-                    memory.save()
-                    p2_messages.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                f"[BLOCAGE SÉCURITÉ G=0] {gate['reason']} "
-                                "Corrige avant de conclure."
-                            ),
-                        }
+                    consecutive_gate_rejections = _record_gate_rejection(
+                        memory=memory,
+                        phase2_calls=phase2_calls,
+                        action="safety_gate",
+                        reason=str(gate["reason"]),
+                        consecutive_rejections=consecutive_gate_rejections,
+                        max_rejections=max_gate_rejections,
+                        p2_messages=p2_messages,
+                        prompt_text=(
+                            f"[BLOCAGE SÉCURITÉ G=0] {gate['reason']} "
+                            "Corrige avant de conclure."
+                        ),
                     )
                     continue
 
