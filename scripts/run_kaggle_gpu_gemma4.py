@@ -45,6 +45,20 @@ class KaggleLocalSession:
         }
 
 
+def _resolve_task_workdir(task_dir: Path) -> Path:
+    """
+    @definition : Résout le sous-dossier filesystem du workspace PLE si présent.
+    @args/params : task_dir (Path) - dossier racine de la tâche téléchargée.
+    @return : Path - chemin effectif du workspace d'exécution.
+    """
+    fs_root = task_dir / "environment" / "filesystem"
+    if fs_root.is_dir():
+        subdirs = sorted(p for p in fs_root.iterdir() if p.is_dir())
+        if subdirs:
+            return subdirs[0]
+    return task_dir
+
+
 async def run_gpu_pilot() -> None:
     """
     @definition : Lance un pilote mono-modèle bi-agent sur serveur GPU local.
@@ -56,7 +70,10 @@ async def run_gpu_pilot() -> None:
     task_dir = Path(
         os.environ.get("PLE_TASK_DIR", "data/tasks/data-center-site-model")
     )
+    workdir = _resolve_task_workdir(task_dir)
     instruction_path = task_dir / "instruction.md"
+    if not instruction_path.exists():
+        instruction_path = workdir / "Task.md"
     instruction = (
         instruction_path.read_text(encoding="utf-8")
         if instruction_path.exists()
@@ -65,7 +82,7 @@ async def run_gpu_pilot() -> None:
 
     # Client OpenAI-compatible pointant vers vLLM / Ollama sur le GPU Kaggle
     client = AsyncOpenAI(base_url=base_url, api_key="local-gpu")
-    session = KaggleLocalSession(workdir=task_dir, instruction=instruction)
+    session = KaggleLocalSession(workdir=workdir, instruction=instruction)
 
     # Routage mono-modèle bi-agent conforme à AGENTS.md
     summary = await run_bi_model_agent(
@@ -77,6 +94,9 @@ async def run_gpu_pilot() -> None:
         budget_sec=3000,
         max_output_tokens=8192,
     )
+    mem_path = workdir / ".ple_scratch" / "working_memory.json"
+    print("WORKDIR:", workdir)
+    print("MEMORY_EXISTS:", mem_path.exists())
     print("PILOT_SUMMARY:", summary)
 
 

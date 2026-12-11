@@ -111,7 +111,11 @@ DISCIPLINE_KEYWORDS: Dict[str, Tuple[Tuple[str, int], ...]] = {
         ("bond conversation", 8),
         ("site design as an ifc", 10),
         ("data-center site design", 10),
+        ("model.ifc", 10),
+        ("ifc_contract", 10),
+        ("ifcsite", 8),
         ("wetland", 7),
+        ("berm", 6),
         ("frame extension", 10),
         ("constructability_4d", 10),
         ("geotechnical", 6),
@@ -170,15 +174,29 @@ def detect_engineering_discipline(
     if normalized is not None:
         return normalized
 
-    # 2. recherche d'une balise DISCIPLINE explicite produite par la Phase 1
+    # 2. calcul lexical déterministe sur l'énoncé et les chemins de fichiers
+    joined_paths = " ".join(file_paths or [])
+    base_corpus = f"{instruction}\n{joined_paths}".lower()
+    base_scores: Dict[str, int] = {key: 0 for key in DISCIPLINE_SKILL_DIRS}
+    for discipline, patterns in DISCIPLINE_KEYWORDS.items():
+        for phrase, weight in patterns:
+            if phrase in base_corpus:
+                base_scores[discipline] += weight
+    best_base = max(base_scores, key=lambda k: base_scores[k])
+
+    # 3. balise DISCIPLINE explicite produite par la Phase 1 (sauf preuve lexicale forte)
     if exploration_summary:
         tag_match = EXPLICIT_TAG_RE.search(exploration_summary)
         if tag_match:
-            return tag_match.group(1).lower()
+            tagged = tag_match.group(1).lower()
+            if base_scores[best_base] >= 18 and (
+                base_scores[best_base] - base_scores[tagged] >= 10
+            ):
+                return best_base
+            return tagged
 
-    # 3. scoring lexical pondéré sur l'énoncé, le résumé Phase 1 et les chemins
-    joined_paths = " ".join(file_paths or [])
-    corpus = f"{instruction}\n{exploration_summary}\n{joined_paths}".lower()
+    # 4. scoring lexical pondéré complet (énoncé + résumé Phase 1 + chemins)
+    corpus = f"{base_corpus}\n{exploration_summary}".lower()
 
     scores: Dict[str, int] = {key: 0 for key in DISCIPLINE_SKILL_DIRS}
     for discipline, patterns in DISCIPLINE_KEYWORDS.items():

@@ -664,6 +664,21 @@ async def run_bi_model_agent(
                     tc_fn["arguments"] if isinstance(tc_fn, dict) else tc_fn.arguments
                 )
                 out = await run_tool(session, tc_name, tc_args, work_dir=work_dir)
+                # Enregistrement des fichiers inspectés en Phase 1 dans WorkingMemory
+                try:
+                    parsed_args = (
+                        tc_args
+                        if isinstance(tc_args, dict)
+                        else json.loads(tc_args or "{}")
+                    )
+                    if isinstance(parsed_args, dict):
+                        target_path = parsed_args.get("path") or parsed_args.get(
+                            "file_path"
+                        )
+                        if isinstance(target_path, str):
+                            memory.record_file(target_path)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    pass
                 p1_messages.append(
                     {"role": "tool", "tool_call_id": tc_id, "content": out}
                 )
@@ -681,6 +696,11 @@ async def run_bi_model_agent(
         exploration_summary=exploration_summary,
         domain_hint=domain_hint,
     )
+    # Persistance de l'état Phase 1 avant l'injection en Phase 2
+    memory.set_fact("phase1_calls", phase1_calls)
+    memory.set_fact("discipline", routed["discipline"])
+    memory.set_fact("skill_name", routed["skill_name"])
+    memory.save()
 
     # Phase 2 : modélisation physique, optimisation et validation par le modèle fort
     p2_messages: List[Dict[str, Any]] = [
@@ -753,6 +773,13 @@ async def run_bi_model_agent(
         if local_exists and config.STRICT_SAFETY_GATE_G:
             audit = packager.validate_deliverables()
             if not audit["all_valid"]:
+                memory.record_attempt(
+                    phase2_calls,
+                    "deliverable_gate",
+                    "REJECTED",
+                    "Aucun livrable non vide détecté.",
+                )
+                memory.save()
                 p2_messages.append(
                     {
                         "role": "user",
@@ -767,6 +794,13 @@ async def run_bi_model_agent(
             if gate_report.exists():
                 gate = verifier.verify_hard_constraints()
                 if not gate["passed"]:
+                    memory.record_attempt(
+                        phase2_calls,
+                        "safety_gate",
+                        "REJECTED",
+                        str(gate["reason"]),
+                    )
+                    memory.save()
                     p2_messages.append(
                         {
                             "role": "user",
@@ -778,6 +812,8 @@ async def run_bi_model_agent(
                     )
                     continue
 
+        memory.set_fact("phase2_calls", phase2_calls)
+        memory.save()
         return {
             "final_message": str(content),
             "discipline": routed["discipline"],

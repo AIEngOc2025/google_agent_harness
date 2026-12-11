@@ -207,3 +207,19 @@ def test_bi_model_agent_routes_phase1_and_injects_skill_in_phase2(
     assert "write_file" in mock_client.recorded[2]["tool_names"]
     assert "ple-structural-engineering" in mock_client.recorded[2]["system"]
     assert (tmp_path / "result.json").is_file()
+    assert (tmp_path / ".ple_scratch" / "working_memory.json").is_file()
+
+
+def test_site_design_ifc_overrides_misclassified_phase1_tag() -> None:
+    """
+    @definition : vérifie qu'une tâche IFC site-design reste routée en génie civil malgré une balise Phase 1 erronée
+    @args/params : aucun
+    @return : None
+    """
+    # simulation d'une tâche data-center-site-model avec mention MV cables mais ancres IFC fortes
+    detected = detect_engineering_discipline(
+        instruction="data-center-site-model: design site layout, wetland buffers, berm, and MV cables.",
+        file_paths=["docs/ifc_contract.md", "submission/model.ifc"],
+        exploration_summary="DISCIPLINE: electrical\nMV cable lengths extracted.",
+    )
+    assert detected == "civil"
