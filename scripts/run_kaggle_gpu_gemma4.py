@@ -80,8 +80,13 @@ async def run_gpu_pilot() -> None:
         else "Inspect workspace files and produce the required deliverable."
     )
 
-    # Client OpenAI-compatible pointant vers vLLM / Ollama sur le GPU Kaggle
-    client = AsyncOpenAI(base_url=base_url, api_key="local-gpu")
+    # Client OpenAI-compatible (serveur local GPU ou endpoint Gemini API)
+    api_key = (
+        os.environ.get("LOCAL_LLM_API_KEY")
+        or os.environ.get("GEMINI_API_KEY")
+        or "local-gpu"
+    )
+    client = AsyncOpenAI(base_url=base_url, api_key=api_key)
     session = KaggleLocalSession(workdir=workdir, instruction=instruction)
 
     # Routage mono-modèle bi-agent conforme à AGENTS.md
