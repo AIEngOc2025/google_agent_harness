@@ -585,3 +585,13 @@ contrôleur et du vérificateur reste donc non démontrée.
 | `gemma4:e4b` | défaut | `11` appels (`Task.md`, `agent_view.json`), routé `civil` | `deliverable_gate` (`no IfcBuilding entities`) aux steps `130..139` | `AgentError` (budget `150`, avant `01c11d1`) / grader `0.0` |
 | `qwen2.5-coder:14b` | défaut (`4096`) | `1` appel (`[]`), routé `civil` | Aucun outil appelé ; 3 rejets consécutifs (`steps 1, 2, 3`) | Arrêt propre immédiat par circuit-breaker (`01c11d1`) |
 | `qwen3:14b` | `32768` | `3` appels (`agent_view.json`, `ifc_contract.md`, `example.ifc`, `model.ifc`), routé `civil` | Appels d'outils entre rejets (`steps 3, 18, 24, 28`), `model.ifc` (`1.2K`) rejeté (`no_buildings` puis `Unable to parse IFC SPF header`) | Bloqué proprement par la gate locale (aucun `model.ifc` invalide accepté) |
+
+### Pilote API Gemini `gemini-3.8-flash` & point de reprise (fin de journée, 11 décembre 2026)
+
+- **Configuration (`0eb2d66`)** : [`scripts/run_kaggle_gpu_gemma4.py`](../scripts/run_kaggle_gpu_gemma4.py) étendu à `LOCAL_LLM_API_KEY` / `GEMINI_API_KEY` ; Cellule 5 de `harness-gpu-gemma4-test` configurée sur `https://generativelanguage.googleapis.com/v1beta/openai/` avec `gemini-3.8-flash`.
+- **Résultat observé** :
+  - Phase 1 complétée en `9` appels (`6` fichiers inspectés dans `working_memory.json`, routage `civil` / `ple-civil-engineering`).
+  - Phase 2 interrompue par `openai.RateLimitError: 429 RESOURCE_EXHAUSTED` (`generate_content_free_tier_requests`, plafond `20` requêtes/jour sur le *Free Tier* de `GEMINI_API_KEY`).
+- **État pour reprise (demain ou lundi)** :
+  - Code local validé (`38 passed, 2 skipped` sous `uv run --no-sync pytest tests/ -q`), sans *grader-in-the-loop* et avec `WorkingMemory` + gate `IfcBuilding` + `max_gate_rejections=3`.
+  - Prochaine étape : exécuter le préflight sans modèle (`3A-1` → `3A-2` → `Préflight`) sur [`harness-ab-test`](https://www.kaggle.com/code/chris36/harness-ab-test/edit) et lancer le test A/B mono-modèle bi-agent sur le proxy Kaggle officiel.

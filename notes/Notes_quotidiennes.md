@@ -695,3 +695,12 @@ variantes.
   - `gemma4:e4b` (post-`c987c49`) : routage `civil` / `ple-civil-engineering` validé, `WorkingMemory` persistée, `deliverable_gate` déclenchée (`steps 130..139`), puis dépassement du budget `150` appels (`834,5 s`) avant l'ajout de `max_gate_rejections=3`.
   - `qwen2.5-coder:14b` (post-`01c11d1`, contexte Ollama par défaut `4096`) : aucun appel d'outil, arrêt propre immédiat après 3 rejets (`steps 1, 2, 3`), validant le circuit-breaker.
   - `qwen3:14b` (`OLLAMA_CONTEXT_LENGTH=32768`) : Phase 1 (`3` appels) inspectant `agent_view.json`, `docs/ifc_contract.md`, `docs/example.ifc`, `submission/model.ifc`, routage `civil`, et 4 tentatives Phase 2 (`steps 3, 18, 24, 28`) avec écriture de `submission/model.ifc` (`1.2K`) bloquées par la gate locale (`no IfcBuilding entities` puis `Unable to parse IFC SPF header`).
+
+## Fin de session : pilote `gemini-3.8-flash` (API Gemini) & reprise
+
+- **Support `LOCAL_LLM_API_KEY` / `GEMINI_API_KEY` ([`scripts/run_kaggle_gpu_gemma4.py`](../scripts/run_kaggle_gpu_gemma4.py), commit `0eb2d66`)** :
+  - Cellule 5 de `harness-gpu-gemma4-test` basculée vers l'endpoint OpenAI-compatible de l'API Gemini (`https://generativelanguage.googleapis.com/v1beta/openai/`, modèle `gemini-3.8-flash`).
+  - Exécution sur `data-center-site-model` : Phase 1 terminée avec succès (`9` appels, `6` fichiers inspectés : `Task.md`, `agent_view.json`, `docs/ifc_contract.md`, `docs/example.ifc`, `submission/model.ifc`, `oracle_client.py`, routage `civil` / `ple-civil-engineering`), puis interruption en Phase 2 sur `429 RESOURCE_EXHAUSTED` (plafond *Free Tier* de `GEMINI_API_KEY` atteint à `20` requêtes/jour, renouvellement annoncé dans ~14 h 20 min).
+- **Reprise demain ou lundi** :
+  1. Arrêter la session GPU sur `harness-gpu-gemma4-test` si encore active.
+  2. Passer sur [`harness-ab-test`](https://www.kaggle.com/code/chris36/harness-ab-test/edit) (`v7_MonoModel_BiAgent_DisciplineSkills`, `MAX_OUTPUT_TOKENS = 8192`, sans `GRADER_ACCEPTANCE_GATE`) : exécuter `3A-1`, `3A-2` et `Préflight` sans modèle, vérifier le quota IA Kaggle, puis lancer le pilote A/B conforme PLE.
