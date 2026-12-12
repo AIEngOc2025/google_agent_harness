@@ -115,8 +115,9 @@ class HardConstraintGateVerifier:
         self, calculation_results: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """
-        Contrôle le bilan d'audit physique (.ple_scratch/gate_report.json) ou un dictionnaire fourni.
-        Retourne {'passed': bool, 'reason': str, 'details': dict}.
+        @definition : Contrôle le bilan d'audit physique (.ple_scratch/gate_report.json).
+        @args/params : calculation_results (Optional[Dict[str, Any]]) - dictionnaire optionnel.
+        @return : Dict[str, Any] - {'passed': bool, 'reason': str, 'details': dict}.
         """
         data = calculation_results
         if data is None:
@@ -146,25 +147,42 @@ class HardConstraintGateVerifier:
                 "details": {},
             }
 
-        clash_free = data.get("clash_count", 0) == 0
-        schema_ok = data.get("schema_valid", True) is True
-        code_limits_ok = data.get("all_code_limits_respected", True) is True
-        voltage_drop_ok = data.get("max_voltage_drop_pct", 0.0) <= 3.0
-        thermal_limit_ok = data.get("max_temperature_c", 0.0) <= 90.0
+        # Contrôles physiques et normatifs locaux dérivés de l'énoncé
+        failures: List[str] = []
+        if data.get("clash_count", 0) != 0:
+            failures.append(f"clash_count={data.get('clash_count')}")
+        if data.get("schema_valid", True) is not True:
+            failures.append("schema_valid=False")
+        if data.get("all_code_limits_respected", True) is not True:
+            failures.append("all_code_limits_respected=False")
+        if data.get("max_voltage_drop_pct", 0.0) > 3.0:
+            failures.append(
+                f"max_voltage_drop_pct={data.get('max_voltage_drop_pct')}>3.0"
+            )
+        if data.get("max_temperature_c", 0.0) > 90.0:
+            failures.append(
+                f"max_temperature_c={data.get('max_temperature_c')}>90.0"
+            )
+        failed_list = data.get("failed_constraints", [])
+        if isinstance(failed_list, list) and len(failed_list) > 0:
+            failures.append(f"failed_constraints={failed_list}")
+        if data.get("all_hard_constraints_passed", True) is not True:
+            failures.append("all_hard_constraints_passed=False")
+        if data.get("phase1_standalone_passed", True) is not True:
+            failures.append("phase1_standalone_passed=False")
+        if data.get("objective_within_budget", True) is not True:
+            failures.append("objective_within_budget=False")
 
-        gate_g = (
-            clash_free
-            and schema_ok
-            and code_limits_ok
-            and voltage_drop_ok
-            and thermal_limit_ok
-        )
+        gate_g = len(failures) == 0
         return {
             "passed": gate_g,
             "details": data,
             "reason": "OK"
             if gate_g
-            else "Violation d'une contrainte physique ou normative stricte (G = 0).",
+            else (
+                "Violation d'une contrainte physique ou normative stricte "
+                f"(G = 0) : {', '.join(failures)}."
+            ),
         }
 
 

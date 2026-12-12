@@ -57,3 +57,53 @@ def test_deliverable_packager_requires_ifc_building(tmp_path) -> None:
     accepted = packager.validate_deliverables()
     assert accepted["all_valid"] is True
     assert accepted["ifc_errors"] == []
+
+
+def test_hard_constraint_gate_verifier_rejects_failed_physics_fields(
+    tmp_path,
+) -> None:
+    """
+    @definition : Vérifie que HardConstraintGateVerifier rejette les échecs physiques/objectifs.
+    @args/params : tmp_path (Path) - répertoire temporaire pytest.
+    @return : None.
+    """
+    import json
+    from src.ple_hybrid_harness import HardConstraintGateVerifier
+
+    verifier = HardConstraintGateVerifier(tmp_path)
+    # Cas 1 : échec d'autonomie Phase 1 et contrainte listée
+    (tmp_path / "gate_report.json").write_text(
+        json.dumps(
+            {
+                "clash_count": 0,
+                "schema_valid": True,
+                "failed_constraints": ["noise_r1"],
+                "all_hard_constraints_passed": False,
+                "phase1_standalone_passed": False,
+                "objective_within_budget": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    rejected = verifier.verify_hard_constraints()
+    assert rejected["passed"] is False
+    assert "failed_constraints=['noise_r1']" in rejected["reason"]
+    assert "phase1_standalone_passed=False" in rejected["reason"]
+    assert "objective_within_budget=False" in rejected["reason"]
+
+    # Cas 2 : toutes les vérifications passent
+    (tmp_path / "gate_report.json").write_text(
+        json.dumps(
+            {
+                "clash_count": 0,
+                "schema_valid": True,
+                "failed_constraints": [],
+                "all_hard_constraints_passed": True,
+                "phase1_standalone_passed": True,
+                "objective_within_budget": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    passed = verifier.verify_hard_constraints()
+    assert passed["passed"] is True

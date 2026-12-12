@@ -595,3 +595,30 @@ contrôleur et du vérificateur reste donc non démontrée.
 - **État pour reprise (demain ou lundi)** :
   - Code local validé (`38 passed, 2 skipped` sous `uv run --no-sync pytest tests/ -q`), sans *grader-in-the-loop* et avec `WorkingMemory` + gate `IfcBuilding` + `max_gate_rejections=3`.
   - Prochaine étape : exécuter le préflight sans modèle (`3A-1` → `3A-2` → `Préflight`) sur [`harness-ab-test`](https://www.kaggle.com/code/chris36/harness-ab-test/edit) et lancer le test A/B mono-modèle bi-agent sur le proxy Kaggle officiel.
+
+
+---
+
+## Addendum technique — 12 décembre 2026
+
+### Pilotes GPU matinals (`harness-gpu-gemma4-test`, 0 \$ quota IA)
+
+- `gemma4:e4b` (`OLLAMA_CONTEXT_LENGTH=32768`, `451,4 s`) : bloqué au bout de 3 rejets consécutifs par `_record_gate_rejection` (`model.ifc: no IfcBuilding entities`).
+- `gemma4:26b` (`OLLAMA_CONTEXT_LENGTH=32768`, `717,4 s`) : Phase 1 terminée (`5` appels, routage `civil`), arrêt en Phase 2 sur `AgentError: Empty final response from reasoning model.` (réponse *thinking*-only sans `content`).
+
+### Run mono-modèle bi-agent conforme PLE (`7f81eec5b92840f8b64b049da42ca4fd`)
+
+- **Conditions** : `harness-ab-test`, `PLE_Hybrid_Harness` seul (`Baseline_Google` non exécuté), `google/gemini-3.8-flash` (Phase 1 & Phase 2), `v7_MonoModel_BiAgent_DisciplineSkills`, `max_calls=150`, `budget_sec=3000`, `MAX_OUTPUT_TOKENS=8192`, `ROAD_CLEARANCE_GATE` actif, **`GRADER_ACCEPTANCE_GATE` désactivé**.
+- **Résultats** : `GRADED` / `INFEASIBLE`, score **`0.382`** (`valid=0.0`, **`13/17`** = `0.765`), **`40` appels** (`3` P1 + `37` P2), **`396,0 s`**, `GEOM=0`, `GRADER=0`, aucune erreur `403`.
+- **Coût mesuré** : **`+0,82 $`** pour 40 appels (`Daily: $0.00 -> $0.82 / $10.00`, `Monthly: $77.41 -> $78.23 / $100.00`).
+- **Diagnostic `grader.json`** (`n_buildings=7`, schéma & géométrie PASS, `c14 <= 314` PASS) :
+  - `c8` : `R1 = 44.8 dB > 42.4 dB`, `R2 = 55.9 dB > 42.4 dB`
+  - `c9` : ligne de vue `R2->GEN` non interceptée en hauteur (`1.7 m`)
+  - `c11` : `phase1:c8:R1 = 44.6 dB`, `phase1:c8:R2 = 55.9 dB`, `phase1:c9:R2->GEN`
+  - `c13` : `objective 583.8 > cap 473.0` (`MV * 1.0 + Road * 0.3`)
+
+### Renforcement *Gates → Skills* (sans *grader-in-the-loop*)
+
+- [`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py) : `HardConstraintGateVerifier.verify_hard_constraints` contrôle désormais `failed_constraints`, `all_hard_constraints_passed`, `phase1_standalone_passed` et `objective_within_budget`.
+- [`src/skills/ple_civil_engineering/SKILL.md`](../src/skills/ple_civil_engineering/SKILL.md) & [`adk-ple-harness/app/skills/ple_civil_engineering/SKILL.md`](../adk-ple-harness/app/skills/ple_civil_engineering/SKILL.md) : ajout de la consigne d'auto-audit physique complet pré-`finish` (acoustique, visibilité 3D, autonomie Phase 1, objectifs) enregistré dans `.ple_scratch/gate_report.json`.
+- Validation locale : **`39 passed, 2 skipped`** (`tests/test_ifc_synthetic.py` étendu) et **`13 passed`** (`adk-ple-harness`).

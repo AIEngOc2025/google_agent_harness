@@ -704,3 +704,36 @@ variantes.
 - **Reprise demain ou lundi** :
   1. Arrêter la session GPU sur `harness-gpu-gemma4-test` si encore active.
   2. Passer sur [`harness-ab-test`](https://www.kaggle.com/code/chris36/harness-ab-test/edit) (`v7_MonoModel_BiAgent_DisciplineSkills`, `MAX_OUTPUT_TOKENS = 8192`, sans `GRADER_ACCEPTANCE_GATE`) : exécuter `3A-1`, `3A-2` et `Préflight` sans modèle, vérifier le quota IA Kaggle, puis lancer le pilote A/B conforme PLE.
+
+
+---
+
+# Note quotidienne – 12 décembre 2026
+
+## Suite des pilotes GPU Kaggle (`harness-gpu-gemma4-test`, hors quota IA)
+
+- **`gemma4:e4b` avec `OLLAMA_CONTEXT_LENGTH=32768`** (`451,4 s`) : arrêt propre par le circuit-breaker (`AgentError: Gate rejected 3 consecutive times without tool recovery: Gate IFC rejetée : model.ifc: no IfcBuilding entities`) au lieu de consommer `150` appels.
+- **`gemma4:26b` (modèle Gemma officiel de la compétition, `OLLAMA_CONTEXT_LENGTH=32768`)** (`717,4 s`) : Phase 1 terminée (`5` appels, routé `civil` / `ple-civil-engineering`), puis arrêt en Phase 2 sur `AgentError: Empty final response from reasoning model.` (réponse *thinking*-only sans `content` ni `tool_calls`).
+
+## Premier run mono-modèle bi-agent conforme PLE (`7f81eec5…`, `harness-ab-test`)
+
+- **Configuration** : `PLE_Hybrid_Harness` seul (`Baseline_Google` non lancé), modèle unique **`google/gemini-3.8-flash`**, `v7_MonoModel_BiAgent_DisciplineSkills`, `MAX_OUTPUT_TOKENS = 8192`, `ROAD_CLEARANCE_GATE` actif, **sans `GRADER_ACCEPTANCE_GATE`** (*no grader-in-the-loop*).
+- **Expérience** : `7f81eec5b92840f8b64b049da42ca4fd` (`data-center-site-model`, `run_idx = 1`).
+- **Résultats** :
+  - Statut / Verdict : `GRADED` / `INFEASIBLE`
+  - Score : **`0.382`** (`valid: 0.0`, **`13 / 17`** contraintes = `0.765`)
+  - Appels / Durée : **`40` appels** (`3` Phase 1 + `37` Phase 2), **`396,0 s`** (`~6,6 min`), **`GEOM=0`, `GRADER=0`**, aucune erreur `403` quota.
+  - Détails `grader.json` (`n_buildings: 7`, `1_schema` & `2_geometry` PASS, `c14 <= 314` PASS) :
+    - `c8` (`noise_at_receptor`) : `R1 = 44.8 dB > 42.4 dB`, `R2 = 55.9 dB > 42.4 dB`
+    - `c9` (`screening_3d`) : ligne de vue `R2->GEN` non interceptée en hauteur (`1.7 m`)
+    - `c11` (`phase_standalone`) : `phase1:c8:R1 = 44.6 dB`, `phase1:c8:R2 = 55.9 dB`, `phase1:c9:R2->GEN`
+    - `c13` (`objective_cap`) : `583.8 > 473.0` (`MV * 1.0 + Road * 0.3`)
+- **Consommation réelle de quota IA Kaggle** :
+  - Quotidien : `$0.00` → **`$0.82 / $10.00`** (`+0,82 $` pour `40` appels, soit ~`0,0205 $/appel`).
+  - Mensuel : `$77.41` → **`$78.23 / $100.00`** (`21,77 $` restants).
+
+## Boucle *Gates → Skills* (`HardConstraintGateVerifier` & `ple-civil-engineering`)
+
+- **Gate déterministe ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py))** : extension de `HardConstraintGateVerifier.verify_hard_constraints` pour rejeter tout `.ple_scratch/gate_report.json` présentant `failed_constraints` non vide, `all_hard_constraints_passed=False`, `phase1_standalone_passed=False` ou `objective_within_budget=False`.
+- **Skill génie civil ([`src/skills/ple_civil_engineering/SKILL.md`](../src/skills/ple_civil_engineering/SKILL.md), [`adk-ple-harness/app/skills/ple_civil_engineering/SKILL.md`](../adk-ple-harness/app/skills/ple_civil_engineering/SKILL.md))** : ajout de l'auto-audit physique obligatoire pré-`finish` (acoustique récepteurs, interception 3D des lignes de vue, autonomie Phase 1, objectifs Phase 1 et Total) dans `.ple_scratch/gate_report.json`.
+- **Tests** : `test_hard_constraint_gate_verifier_rejects_failed_physics_fields` ajouté dans [`tests/test_ifc_synthetic.py`](../tests/test_ifc_synthetic.py) ; validation locale : **`39 passed, 2 skipped`** (harnais principal) et **`13 passed`** (`adk-ple-harness`).

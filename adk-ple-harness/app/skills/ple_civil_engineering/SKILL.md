@@ -20,6 +20,7 @@ description: Guide de modélisation physique, d'optimisation et d'audit détermi
 - **Implantation de site, VRD, Acoustique & IFC4** :
   - Modéliser les empreintes, zones humides (*wetlands* + tampons), reculs et voiries avec `shapely.geometry` (`Polygon`, `LineString`, `.distance()`, `.intersects()`).
   - Acoustique & visibilité 3D : vérifier l'atténuation géométrique ($L_w - 20\log_{10} d - 11\text{ dB}$) et l'interception effective des rayons source–récepteur en $(x, y, z)$ par les bermes/bâtiments.
+  - Auto-audit physique obligatoire avant clôture : écrire un script Python indépendant dérivé de l'énoncé (`Task.md`/`agent_view.json`) vérifiant (i) le niveau dB(A) à chaque récepteur sous la limite, (ii) l'interception 3D $(x, y, z)$ de toutes les lignes de vue source–récepteur, (iii) l'autonomie complète de la Phase 1 évaluée isolément, et (iv) les plafonds d'objectif Phase 1 et Total ; enregistrer le bilan dans `.ple_scratch/gate_report.json` (`all_hard_constraints_passed`, `phase1_standalone_passed`, `objective_within_budget`, `failed_constraints: []`).
   - Génération IFC4 : construire des solides extrudés (`IfcExtrudedAreaSolid`) propres, vérifier la tessellation et l'absence de collision route/bâtiment avant clôture.
 - **Hydraulique & Ouvrages provisoires (4D)** :
   - Déversoir d'urgence : loi de seuil $Q = C L H^{3/2}$, cote de revanche (*freeboard*), vitesse et dimensionnement du tapis d'enrochement (*riprap apron*).
@@ -36,6 +37,6 @@ description: Guide de modélisation physique, d'optimisation et d'audit détermi
 
 ## 4. Checklist déterministe pré-`finish`
 - [ ] Livrable présent au chemin exact attendu (`submission/model.ifc`, `output/submission.zip` à plat, ou `.docx` sur `/filesystem/` / `/app/output/`).
-- [ ] Script d'auto-vérification Python exécuté avec `0` violation sur 100 % des contraintes dures ($G = 1$) et aucun `NaN`/`None` dans les tableurs/JSON.
+- [ ] Script d'auto-vérification Python exécuté avec `0` violation sur 100 % des contraintes dures ($G = 1$), bilan `.ple_scratch/gate_report.json` à jour (`all_hard_constraints_passed=true`, `phase1_standalone_passed=true`, `objective_within_budget=true`, `failed_constraints=[]`) et aucun `NaN`/`None` dans les tableurs/JSON.
 - [ ] `constraint_register` (si requis) : 1 clause gouvernante active par ligne, `0` document `CANCELLED`/`SUPERSEDED`/hors-périmètre, toutes les familles dures couvertes sous la limite de lignes.
 - [ ] Cohérence croisée vérifiée entre géométrie (`.ifc`/`.dxf`/`.json`), feuilles de calcul (`.xlsx`) et note `design_basis.md` / mémo `.docx`.
