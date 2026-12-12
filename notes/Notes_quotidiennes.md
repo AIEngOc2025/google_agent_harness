@@ -737,3 +737,20 @@ variantes.
 - **Gate déterministe ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py))** : extension de `HardConstraintGateVerifier.verify_hard_constraints` pour rejeter tout `.ple_scratch/gate_report.json` présentant `failed_constraints` non vide, `all_hard_constraints_passed=False`, `phase1_standalone_passed=False` ou `objective_within_budget=False`.
 - **Skill génie civil ([`src/skills/ple_civil_engineering/SKILL.md`](../src/skills/ple_civil_engineering/SKILL.md), [`adk-ple-harness/app/skills/ple_civil_engineering/SKILL.md`](../adk-ple-harness/app/skills/ple_civil_engineering/SKILL.md))** : ajout de l'auto-audit physique obligatoire pré-`finish` (acoustique récepteurs, interception 3D des lignes de vue, autonomie Phase 1, objectifs Phase 1 et Total) dans `.ple_scratch/gate_report.json`.
 - **Tests** : `test_hard_constraint_gate_verifier_rejects_failed_physics_fields` ajouté dans [`tests/test_ifc_synthetic.py`](../tests/test_ifc_synthetic.py) ; validation locale : **`39 passed, 2 skipped`** (harnais principal) et **`13 passed`** (`adk-ple-harness`).
+
+## Série de 3 runs `PLE_Hybrid_Harness` seul après *Gates → Skills* (`data-center-site-model`)
+
+- **Configuration gelée (100 % conforme PLE)** : `PLE_Hybrid_Harness` seul (`Baseline_Google` non exécuté), modèle unique **`google/gemini-3.8-flash`**, `v7_MonoModel_BiAgent_DisciplineSkills` + auto-audit physique (`3A-0` / `3A-1`), `max_calls=150`, `budget_sec=3000`, `MAX_OUTPUT_TOKENS=8192`, `ROAD_CLEARANCE_GATE` actif, **sans `GRADER_ACCEPTANCE_GATE`**.
+- **Résultats des 3 runs** :
+
+| Run | Expérience | Statut | Verdict | Score | Contraintes | Échecs | Appels | Durée | Coût quota |
+|---:|---|---|---|---:|---|---|---:|---:|---:|
+| **1** | `d4102489…` | `GRADED` | `FEASIBLE` | **`1.000`** | **`17 / 17`** (`1.000`) | `[]` | `42` (`2` P1 + `40` P2) | `752,1 s` | `+$1.45` |
+| **2** | `a05dc885…` | `GRADED` | `INFEASIBLE` | `0.441` | `15 / 17` (`0.882`) | `c11, c12` | `45` (`3` P1 + `42` P2) | `475,3 s` | `+$1.11` |
+| **3** | `dcc6c199…` | `GRADED` | `INFEASIBLE` | `0.412` | `14 / 17` (`0.824`) | `c7, c8, c11` | `31` (`3` P1 + `28` P2) | `377,1 s` | `+$0.66` |
+
+- **Synthèse sur 3 runs** :
+  - **Score moyen** : **`0.618`** (min `0.412`, max `1.000`) ; **taux `FEASIBLE` ($G=1$)** : **`1 / 3` (`33,3 %`)**.
+  - **Contraintes satisfaites** : **`15,3 / 17` (`90,2 %`)** en moyenne ; `c9` (*screening_3d*) et `c13` (*objective_cap*) passent désormais **`3 / 3`** après l'ajout de l'auto-audit physique.
+  - **Coût & budget** : `39,3` appels moyens, `534,8 s` (`~8,9 min`) moyens, coût total **`$3.22`** (`~$1.07 / run`), `0` erreur `403` quota.
+  - **Quota IA Kaggle restant** : Daily `$4.04 / $10.00` (`$5.96` restants), Monthly `$81.46 / $100.00` (`$18.54` restants). Brouillon remis à `run_idx = 1` (`Draft saved`).

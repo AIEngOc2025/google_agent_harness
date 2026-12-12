@@ -622,3 +622,18 @@ contrôleur et du vérificateur reste donc non démontrée.
 - [`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py) : `HardConstraintGateVerifier.verify_hard_constraints` contrôle désormais `failed_constraints`, `all_hard_constraints_passed`, `phase1_standalone_passed` et `objective_within_budget`.
 - [`src/skills/ple_civil_engineering/SKILL.md`](../src/skills/ple_civil_engineering/SKILL.md) & [`adk-ple-harness/app/skills/ple_civil_engineering/SKILL.md`](../adk-ple-harness/app/skills/ple_civil_engineering/SKILL.md) : ajout de la consigne d'auto-audit physique complet pré-`finish` (acoustique, visibilité 3D, autonomie Phase 1, objectifs) enregistré dans `.ple_scratch/gate_report.json`.
 - Validation locale : **`39 passed, 2 skipped`** (`tests/test_ifc_synthetic.py` étendu) et **`13 passed`** (`adk-ple-harness`).
+
+### Série de 3 runs `PLE_Hybrid_Harness` seul après *Gates → Skills* (12 décembre 2026)
+
+- **Configuration gelée** : `harness-ab-test`, `PLE_Hybrid_Harness` seul (`Baseline_Google` non lancé), `google/gemini-3.8-flash` (mono-modèle bi-agent), `v7_MonoModel_BiAgent_DisciplineSkills` + auto-audit physique (`3A-0` / `3A-1`), `max_calls=150`, `budget_sec=3000`, `MAX_OUTPUT_TOKENS=8192`, `ROAD_CLEARANCE_GATE` actif, **`GRADER_ACCEPTANCE_GATE` désactivé**.
+
+| Run | Expérience | Verdict | Score | Contraintes | Échecs | Appels (P1/P2) | Durée | Coût réel |
+|---:|---|---|---:|---|---|---|---:|---:|
+| **1** | `d410248992a44f90bb3a57d3d7ec9d85` | `FEASIBLE` | **`1.000`** | **`17/17`** (`1.000`) | `[]` | `42` (`2`/`40`) | `752,066 s` | `+$1.45` |
+| **2** | `a05dc885bc0b4f359c4b5c56a70c20b6` | `INFEASIBLE` | `0.441` | `15/17` (`0.882`) | `c11, c12` | `45` (`3`/`42`) | `475,268 s` | `+$1.11` |
+| **3** | `dcc6c199c5c7475495450d5fa7d5820d` | `INFEASIBLE` | `0.412` | `14/17` (`0.824`) | `c7, c8, c11` | `31` (`3`/`28`) | `377,064 s` | `+$0.66` |
+
+- **Bilan consolidé (3 runs, 0 erreur d'infra / 0 `403` quota)** :
+  - **Score moyen** : **`0.618`** (amplitude `0.412 – 1.000`), **taux `FEASIBLE`** : **`33,3 %` (`1/3`)**, **contraintes moyennes** : **`15,3 / 17` (`90,2 %`)**.
+  - **Impact observé de la boucle *Gates → Skills*** : `c9` (*screening_3d*) et `c13` (*objective_cap*) passent `3/3` (contre échecs en `7f81eec5…`).
+  - **Coût & latence** : `39,3` appels et `534,8 s` en moyenne par run ; coût cumulé **`$3.22`** (`$1.07/run`). Quota restant : Daily `$5.96 / $10.00`, Monthly `$18.54 / $100.00`.
