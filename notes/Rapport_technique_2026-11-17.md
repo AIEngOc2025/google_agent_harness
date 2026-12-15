@@ -667,3 +667,11 @@ contrôleur et du vérificateur reste donc non démontrée.
   - `moe-cad-dxf-expert` (`.dxf`, `.png`)
   - `moe-bim-ifc-expert` (`.ifc`, `.ply`)
 - **Intégration & tests** : [`src/skill_router.py`](../src/skill_router.py), [`adk-ple-harness/app/skill_router.py`](../adk-ple-harness/app/skill_router.py), [`harness.py`](../harness.py) (`WorkingMemory` stocke `moe_experts`), et `test_moe_experts_load_and_route_by_file_types` dans [`tests/test_skill_router.py`](../tests/test_skill_router.py). Suite locale : **`40 passed, 2 skipped`** (`tests/`) et **`13 passed`** (`adk-ple-harness`).
+
+### Premier test Kaggle de l'Orchestrateur Phase 2 + MoE (`c33a599aadd941f5b6cf34e2da957172`, 15 décembre 2026)
+
+- **Déploiement Kaggle (`harness-ab-test`)** : synchronisation `202d941`, ajout de `os.environ.setdefault('MODEL_NAME', str(llm))` dans la Cellule `21` (`3A-2`), préflight `45` et smoke test `46` `PASS`.
+- **`mv-conveyance-study`** (`electrical`, `[MOE_ORCHESTRATOR] experts=moe-spec-docx-expert,moe-spreadsheet-register-expert,moe-cad-dxf-expert`, `66` fichiers) :
+  - `GRADED` / `PARTIAL` (`valid=1`), **`combined_score: 0.01822`** (`+89 %` vs `0.00963` avant MoE), `73` appels, `676,6 s`, `0` erreur d'infra.
+- **`wind-diaphragm-shear`** (`structural`, `[MOE_ORCHESTRATOR]` avec les 4 experts, `37` fichiers) :
+  - `ERROR` à l'appel `35` (`479,0 s`) sur `403 PermissionDeniedError` (`$0.517` > solde quota disponible, après épuisement des `$7.13` mensuels restants).

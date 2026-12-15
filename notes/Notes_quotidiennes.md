@@ -793,3 +793,13 @@ variantes.
     - `select_moe_experts()` active uniquement les experts correspondant aux extensions présentes dans le workspace (*Progressive Disclosure*, zéro surcharge de contexte).
     - `build_phase2_system_prompt()` injecte la skill de discipline + le plan séquentiel de l'orchestrateur + les experts MoE actifs ; `WorkingMemory` enregistre `moe_experts`.
   - **Validation locale** : **`40 passed, 2 skipped`** (`tests/`) et **`13 passed`** (`adk-ple-harness`).
+
+## Premier test Kaggle de l'Orchestrateur Phase 2 + MoE (`c33a599a…`)
+
+- **Synchronisation & correctif `MODEL_NAME` (`Cellule 21`)** : `os.environ.setdefault('MODEL_NAME', str(llm))` ajouté avant `serve.solve(session)` ; préflight et smoke test (`45` / `46`) `PASS`.
+- **Résultats (`PLE_Hybrid_Harness` seul, `google/gemini-3.8-flash`, `MAX_OUTPUT_TOKENS=8192`)** :
+  - **`mv-conveyance-study`** (`electrical` → `ple-electrical-engineering`, `[MOE_ORCHESTRATOR] experts=moe-spec-docx-expert,moe-spreadsheet-register-expert,moe-cad-dxf-expert files=66`) :
+    - `GRADED` / `PARTIAL` (`valid=1`), score **`0.01822`** (vs `0.00963` sans MoE, **`+89 %`**), `73` appels, `676,6 s`.
+  - **`wind-diaphragm-shear`** (`structural` → `ple-structural-engineering`, `[MOE_ORCHESTRATOR] experts=moe-spec-docx-expert,moe-spreadsheet-register-expert,moe-cad-dxf-expert,moe-bim-ifc-expert files=37`) :
+    - Interrompu à l'appel `35` (`479,0 s`) sur `403 PermissionDeniedError` (quota restant insuffisant pour la réservation `$0.517`, après les `$7.13` mensuels restants consommés par les `73` + `34` appels).
+- **Suite** : attendre le renouvellement du quota IA Kaggle (ou inspecter à `0 $` les logs `verifier_logs/metrics.json` de `mv-conveyance-study` `c33a599a…` pour identifier les prochains gains sur `mean_p` / `register_recall_hard`).
