@@ -675,3 +675,18 @@ contrôleur et du vérificateur reste donc non démontrée.
   - `GRADED` / `PARTIAL` (`valid=1`), **`combined_score: 0.01822`** (`+89 %` vs `0.00963` avant MoE), `73` appels, `676,6 s`, `0` erreur d'infra.
 - **`wind-diaphragm-shear`** (`structural`, `[MOE_ORCHESTRATOR]` avec les 4 experts, `37` fichiers) :
   - `ERROR` à l'appel `35` (`479,0 s`) sur `403 PermissionDeniedError` (`$0.517` > solde quota disponible, après épuisement des `$7.13` mensuels restants).
+
+### Diagnostic détaillé `mv-conveyance-study` : sans MoE (`db444f28…`) vs Orchestrateur + MoE (`c33a599a…`)
+
+| Métrique `metrics.json` | Sans MoE (`db444f28…`) | Avec Orchestrateur + MoE (`c33a599a…`) | Delta |
+|---|---:|---:|---:|
+| `combined_score` | `0.00963` | **`0.01822`** | **`+89 %`** |
+| `reward_txt` | `0.0822` | **`0.1160`** | **`+41 %`** |
+| `mean_p` | `0.2131` | **`0.3007`** | **`+41 %`** |
+| `register_rows_filed` / `wrong` | `4` / `0` | **`16` / `0`** | `4×` |
+| `register_recall_hard` | `0.000` | **`0.282`** | `+0.282` |
+| `H08_redundancy` | `0.0` | **`1.0`** | `+1.0` |
+| `S15_find_pickup` / `S16_find_acf` | `0.0` / `0.0` | **`1.0` / `1.0`** | `+1.0` |
+
+- **Goulots restants** : `S10_formulas_live` (`formulas: True, propagates: False`, `cost_usd: null`), `28` clauses `R02`–`R41` absentes du registre, `S11_find_wage_mod` détecté mais non appliqué aux taux horaires, et `H10_short_circuit` / `H02_route_separation` / `H11_tree_protection`.
+- **Quota fin de session** : Daily `$9.53 / $10.00`, Monthly `$98.59 / $100.00`.

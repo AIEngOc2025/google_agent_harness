@@ -803,3 +803,16 @@ variantes.
   - **`wind-diaphragm-shear`** (`structural` → `ple-structural-engineering`, `[MOE_ORCHESTRATOR] experts=moe-spec-docx-expert,moe-spreadsheet-register-expert,moe-cad-dxf-expert,moe-bim-ifc-expert files=37`) :
     - Interrompu à l'appel `35` (`479,0 s`) sur `403 PermissionDeniedError` (quota restant insuffisant pour la réservation `$0.517`, après les `$7.13` mensuels restants consommés par les `73` + `34` appels).
 - **Suite** : attendre le renouvellement du quota IA Kaggle (ou inspecter à `0 $` les logs `verifier_logs/metrics.json` de `mv-conveyance-study` `c33a599a…` pour identifier les prochains gains sur `mean_p` / `register_recall_hard`).
+
+## Analyse comparative `mv-conveyance-study` (`c33a599a…` avec MoE vs `db444f28…` sans MoE, à `0 $`)
+
+- **Progrès mesurés via `verifier_logs/metrics.json`** :
+  - `combined_score` : `0.00963` → **`0.01822`** (`+89 %`) ; `reward_txt` : `0.0822` → **`0.1160`** (`+41 %`).
+  - `mean_p` : `0.2131` → **`0.3007`** (`+41 %`).
+  - `register_rows_filed` : `4` → **`16`** (`register_wrong_rows: 0`, précision `1.0`) ; `register_recall_hard` : `0.000` → **`0.282`** (`11/39` clauses dures).
+  - Gains nets par famille : `H01` (`0.8 -> 1.0`), `H04` (`0.6 -> 0.8`), `H05` (`0.6 -> 0.8`), **`H08_redundancy` (`0.0 -> 1.0`)**, **`S15_find_pickup` (`0.0 -> 1.0`)**, **`S16_find_acf` (`0.0 -> 1.0`)**.
+- **3 axes restants identifiés pour la reprise** :
+  1. **Propagation des formules Excel (`S10_formulas_live: propagates=False`, `cost_usd=null`)** : recalibrer/recalculer le classeur (`LibreOffice` headless ou vérification des plages de formules) sans casser le chaînage vers `S06`/`S07`.
+  2. **Rappel du `constraint_register` (`16` → `39+` lignes)** : couvrir les `28` clauses `R02`–`R41` manquantes tout en gardant `0` fausse ligne.
+  3. **Application des *findings* & contraintes physiques** : appliquer `S11_find_wage_mod` (trouvé mais non reporté sur `GROUNDMAN`/`ELECTRICIAN`), `H10_short_circuit` (`1/0` `7.0 kA < 16.5 kA`), `H02_route_separation` et `H11_tree_protection`.
+- **Quota IA Kaggle** (fin de journée) : Daily `$9.53 / $10.00`, Monthly `$98.59 / $100.00`. Arrêt propre en attente du renouvellement.
