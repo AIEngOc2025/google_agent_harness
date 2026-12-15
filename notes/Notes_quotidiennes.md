@@ -754,3 +754,29 @@ variantes.
   - **Contraintes satisfaites** : **`15,3 / 17` (`90,2 %`)** en moyenne ; `c9` (*screening_3d*) et `c13` (*objective_cap*) passent désormais **`3 / 3`** après l'ajout de l'auto-audit physique.
   - **Coût & budget** : `39,3` appels moyens, `534,8 s` (`~8,9 min`) moyens, coût total **`$3.22`** (`~$1.07 / run`), `0` erreur `403` quota.
   - **Quota IA Kaggle restant** : Daily `$4.04 / $10.00` (`$5.96` restants), Monthly `$81.46 / $100.00` (`$18.54` restants). Brouillon remis à `run_idx = 1` (`Draft saved`).
+
+
+---
+
+# Note quotidienne – 15 décembre 2026
+
+## Numérotation du notebook & évaluation sur les 4 spécialités PLE (`harness-ab-test`)
+
+- **Organisation du notebook [`harness-ab-test`](https://www.kaggle.com/code/chris36/harness-ab-test/edit)** (`Draft saved`) :
+  - Numérotation des **63 cellules** (`00` à `62`, `# [Cellule XX]` en code et `**[Cellule XX]**` en Markdown) pour fiabiliser les repères.
+  - Généralisation aux **4 tâches `checks` (1 par spécialité)** avec routage mono-modèle bi-agent (`google/gemini-3.8-flash`, `MAX_OUTPUT_TOKENS=8192`, sans `GRADER_ACCEPTANCE_GATE`, `Baseline_Google` non lancé).
+- **Résultats des 4 spécialités (`db444f28…`, 1 run par discipline)** :
+  - Notation post-run effectuée via `bash /tests/test.sh` pour les tâches à archive/script (après correction de `/logs/verifier` et des montages `/filesystem/` / `/app/files/` à `0 $` sans rappel modèle, puis report du correctif dans la Cellule `21`).
+
+| Spécialité | Tâche | Skill routée | Appels | Durée | Verdict / `valid` | Score (`combined_score`) |
+|---|---|---|---:|---:|---|---:|
+| **Génie mécanique** | `data-hall-mep-routing` | `ple-mechanical-engineering` | `40` | `241,4 s` | `OK` (`valid=1.0`, `clash_count=0`) | **`1.000`** |
+| **Ingénierie des structures** | `wind-diaphragm-shear` | `ple-structural-engineering` | `23` | `426,0 s` | `ok` (`valid=1.0`, `mean_p=0.298`) | **`0.0355`** |
+| **Génie électrique** | `mv-conveyance-study` | `ple-electrical-engineering` | `25` | `187,6 s` | `ok` (`valid=1`, `mean_p=0.213`) | **`0.0096`** |
+| **Génie civil** | `data-center-site-model` | `ple-civil-engineering` | `37` | `417,7 s` | `GEOMETRY_INVALID` (`valid=0.0`) | **`0.000`** *(moy. 12 déc. : `0.618`)* |
+
+- **Moyenne sur ce panel de 4 tâches (`1` run/discipline)** : **`0.261`** (`4/4` routages de skills exacts ; `3/4` livrables valides ; `0` erreur d'agent).
+- **Diagnostic des écarts (`mv-conveyance-study`, `wind-diaphragm-shear`)** :
+  - *Génie électrique* (`0.0096`) : seulement `4` lignes déposées dans `constraint_register` (`39` clauses dures manquantes `R01`–`R37`, `R40`, `R41`), unité `%` vs décimal (`0.095` vs `9.5`) et formules Excel non propagées (`S10_formulas_live: propagates=False`).
+  - *Structures* (`0.0355`) : précision parfaite (`1.0`, `21` lignes sans erreur), mais rappel partiel (`recall_hard=0.455`) et incohérences d'accord entre feuilles/plans DXF (`F9`, `F10`, `F12`, `G13`, `G14`).
+- **Quota IA Kaggle observé** : Daily `$3.82 / $10.00`, Monthly `$92.87 / $100.00` (`$7.13` mensuels restants).

@@ -637,3 +637,23 @@ contrôleur et du vérificateur reste donc non démontrée.
   - **Score moyen** : **`0.618`** (amplitude `0.412 – 1.000`), **taux `FEASIBLE`** : **`33,3 %` (`1/3`)**, **contraintes moyennes** : **`15,3 / 17` (`90,2 %`)**.
   - **Impact observé de la boucle *Gates → Skills*** : `c9` (*screening_3d*) et `c13` (*objective_cap*) passent `3/3` (contre échecs en `7f81eec5…`).
   - **Coût & latence** : `39,3` appels et `534,8 s` en moyenne par run ; coût cumulé **`$3.22`** (`$1.07/run`). Quota restant : Daily `$5.96 / $10.00`, Monthly `$18.54 / $100.00`.
+
+
+---
+
+## Addendum technique — 15 décembre 2026
+
+### Évaluation multi-disciplines (4 tâches `checks`, 1 par spécialité)
+
+- **Configuration** : `harness-ab-test` (63 cellules numérotées `00`–`62`), `PLE_Hybrid_Harness` seul (`Baseline_Google` non exécuté), `google/gemini-3.8-flash` (mono-modèle bi-agent), `MAX_OUTPUT_TOKENS=8192`, sans *grader-in-the-loop*.
+- **Correction du lanceur de grader post-run (Cellule `21` / `3A-2`)** : priorité à `bash /tests/test.sh` avec montage `/logs/verifier` en répertoire réel, `/tests`, et gestion des dossiers `/filesystem/<env>` / `/app/files/<env>` créés par l'agent.
+
+| Discipline | Tâche (`db444f28…`) | Skill activée | Appels | Durée | `valid` | `combined_score` | Observations clés |
+|---|---|---|---:|---:|---:|---:|---|
+| **Mécanique** | `data-hall-mep-routing` | `ple-mechanical-engineering` | `40` | `241,4 s` | `1.0` | **`1.000`** | `clash_count=0`, `over_length_pct=0.0` (`260 601.6 mm`), connectivité 100 % |
+| **Structures** | `wind-diaphragm-shear` | `ple-structural-engineering` | `23` | `426,0 s` | `1.0` | **`0.0355`** | `mean_p=0.298`, `precision=1.0` (`21` lignes), `recall_hard=0.455`, écarts `F9`/`F10`/`F12`/`G13`/`G14` |
+| **Électrique** | `mv-conveyance-study` | `ple-electrical-engineering` | `25` | `187,6 s` | `1.0` | **`0.0096`** | `mean_p=0.213`, `4` lignes registre (`39` manquantes), `S06` (`0.095` vs `9.5`), `S10` non propagé |
+| **Génie civil** | `data-center-site-model` | `ple-civil-engineering` | `37` | `417,7 s` | `0.0` | **`0.000`** | `GEOMETRY_INVALID` sur ce run (rappel : moyenne `0.618` sur 3 runs le 12 déc.) |
+
+- **Moyenne 4 spécialités (`1` run/tâche)** : **`0.261`** (`4/4` routages de skills exacts).
+- **Quota IA Kaggle restant** : Daily `$3.82 / $10.00`, Monthly `$92.87 / $100.00` (`$7.13` disponibles).
