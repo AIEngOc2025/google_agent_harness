@@ -158,3 +158,144 @@ def test_deliverable_packager_audits_zip_xlsx_and_register(tmp_path) -> None:
     good = packager.validate_deliverables()
     assert good["all_valid"] is True
     assert good["zip_errors"] == []
+
+
+def test_xlsx_requires_live_formulas_when_template_exists(tmp_path) -> None:
+    """
+    @definition : Exige au moins une formule (=...) dans un .xlsx si un template existe.
+    @args/params : tmp_path (Path) - répertoire temporaire pytest.
+    @return : None.
+    """
+    from src.ple_hybrid_harness import DeliverablePackager
+
+    openpyxl = pytest.importorskip("openpyxl")
+
+    out_dir = tmp_path / "output"
+    out_dir.mkdir(parents=True)
+    xlsx_path = out_dir / "cost_model.xlsx"
+
+    # Classeur codé en dur sans formule malgré la présence d'un template initial
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["A1"] = "Total"
+    ws["B1"] = 1234.56
+    wb.save(xlsx_path)
+
+    packager = DeliverablePackager(tmp_path, initial_files={"01_templates/template.xlsx"})
+    bad = packager.validate_deliverables()
+    assert bad["all_valid"] is False
+    assert any("no live Excel formulas (=...) found" in e for e in bad["zip_errors"])
+
+    # Ajout d'une formule Excel vivante
+    ws["B2"] = "=SUM(B1:B1)"
+    wb.save(xlsx_path)
+    good = packager.validate_deliverables()
+    assert good["all_valid"] is True
+    assert good["zip_errors"] == []
+
+
+def test_constraint_register_json_and_xlsx_sheet_audit(tmp_path) -> None:
+    """
+    @definition : Vérifie l'audit des registres .json et des onglets *register* en .xlsx.
+    @args/params : tmp_path (Path) - répertoire temporaire pytest.
+    @return : None.
+    """
+    import json
+    import zipfile
+    from src.ple_hybrid_harness import DeliverablePackager
+
+    openpyxl = pytest.importorskip("openpyxl")
+
+    out_dir = tmp_path / "output"
+    out_dir.mkdir(parents=True)
+    reg_json = tmp_path / "constraint_register.json"
+    xlsx_path = tmp_path / "study_workbook.xlsx"
+    zip_path = out_dir / "submission.zip"
+
+    # Cas 1 : registre JSON incomplet + onglet Constraint_Register incomplet
+    reg_json.write_text(
+        json.dumps({"constraints": [{"id": "R01", "doc": "RFP"}]}),
+        encoding="utf-8",
+    )
+    wb = openpyxl.Workbook()
+    ws_calc = wb.active
+    ws_calc.title = "Summary"
+    ws_calc["A1"] = "=1+1"
+    ws_reg = wb.create_sheet("Constraint_Register")
+    ws_reg.append(["id", "doc", "clause"])
+    ws_reg.append(["R01", "RFP", "1.1"])
+    wb.save(xlsx_path)
+
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.write(reg_json, arcname="constraint_register.json")
+        zf.write(xlsx_path, arcname="study_workbook.xlsx")
+
+    initial_files = {f"doc_{i}.pdf" for i in range(22)} | {"template.xlsx"}
+    packager = DeliverablePackager(tmp_path, initial_files=initial_files)
+    bad = packager.validate_deliverables()
+    assert bad["all_valid"] is False
+    assert any("constraint_register.json: only 1 active rows" in e for e in bad["zip_errors"])
+    assert any("study_workbook.xlsx[Constraint_Register]: only 1 active rows" in e for e in bad["zip_errors"])
+
+    # Cas 2 : 22 clauses actives des deux côtés
+    entries = [{"id": f"R{i:02d}", "doc": "RFP_AMD2"} for i in range(1, 23)]
+    reg_json.write_text(json.dumps({"constraints": entries}), encoding="utf-8")
+    for i in range(2, 23):
+        ws_reg.append([f"R{i:02d}", "RFP_AMD2", f"{i}.1"])
+    wb.save(xlsx_path)
+
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.write(reg_json, arcname="constraint_register.json")
+        zf.write(xlsx_path, arcname="study_workbook.xlsx")
+
+    good = packager.validate_deliverables()
+    assert good["all_valid"] is True
+    assert good["zip_errors"] == []
+
+
+def test_harness_hooks_post_tool_and_pre_finish(tmp_path) -> None:
+    """
+    @definition : Vérifie le retour [HOOK_AUDIT] post_tool et les blocages pre_finish.
+    @args/params : tmp_path (Path) - répertoire temporaire pytest.
+    @return : None.
+    """
+    from src.ple_hybrid_harness import (
+        DeliverablePackager,
+        HardConstraintGateVerifier,
+        build_default_hooks,
+    )
+
+    openpyxl = pytest.importorskip("openpyxl")
+
+    scratch = tmp_path / ".ple_scratch"
+    scratch.mkdir(parents=True)
+    packager = DeliverablePackager(tmp_path, initial_files={"template.xlsx"})
+    verifier = HardConstraintGateVerifier(scratch)
+    hooks = build_default_hooks(packager, verifier, scratch)
+
+    # Aucun livrable au départ -> post_tool silencieux, pre_finish bloque (deliverable_gate)
+    assert hooks.run_post_tool("execute_python_code", {}, "ok", tmp_path) is None
+    blockers = hooks.run_pre_finish()
+    assert len(blockers) == 1
+    assert blockers[0]["action"] == "deliverable_gate"
+
+    # Écriture d'un classeur sans formule -> post_tool remonte [HOOK_AUDIT]
+    out_xlsx = tmp_path / "output" / "estimate.xlsx"
+    out_xlsx.parent.mkdir(parents=True)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["A1"] = 100.0
+    wb.save(out_xlsx)
+
+    note = hooks.run_post_tool("execute_python_code", {}, "ok", tmp_path)
+    assert note is not None
+    assert "[HOOK_AUDIT]" in note
+    assert "no live Excel formulas (=...) found" in note
+    # Un outil de lecture seule ne déclenche pas le hook
+    assert hooks.run_post_tool("read_workspace_file", {}, "ok", tmp_path) is None
+
+    # Après correction avec formule vivante -> post_tool silencieux et pre_finish libre
+    ws["A2"] = "=SUM(A1:A1)"
+    wb.save(out_xlsx)
+    assert hooks.run_post_tool("execute_python_code", {}, "ok", tmp_path) is None
+    assert hooks.run_pre_finish() == []

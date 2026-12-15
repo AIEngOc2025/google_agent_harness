@@ -8,7 +8,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set
 
 EXCEL_ERROR_TOKENS = ("#REF!", "#NAME?", "#VALUE!", "#DIV/0!", "#N/A", "#NUM!")
 OBSOLETE_DOC_TOKENS = ("CANCELLED", "SUPERSEDED", "90_ARCHIVE")
@@ -227,10 +227,12 @@ class DeliverablePackager:
             return f"{ifc_path.name}: invalid IFC ({exc})"
 
     @staticmethod
-    def _check_xlsx_formulas(xlsx_path: Path) -> List[str]:
+    def _check_xlsx_formulas(
+        xlsx_path: Path, require_formulas: bool = False
+    ) -> List[str]:
         """
-        @definition : Vérifie l'absence d'erreurs Excel et de NaN/Inf dans un classeur .xlsx.
-        @args/params : xlsx_path (Path) - chemin vers le fichier .xlsx à inspecter.
+        @definition : Vérifie erreurs Excel, NaN/Inf et présence de formules vivantes (=...).
+        @args/params : xlsx_path (Path), require_formulas (bool) - exige au moins une formule.
         @return : List[str] - liste des erreurs détectées (vide si sain).
         """
         try:
@@ -239,6 +241,7 @@ class DeliverablePackager:
             return []
 
         errors: List[str] = []
+        formula_count = 0
         try:
             wb = openpyxl.load_workbook(str(xlsx_path), data_only=False)
         except Exception as exc:
@@ -250,7 +253,10 @@ class DeliverablePackager:
                 for row in ws.iter_rows(values_only=True):
                     for cell in row:
                         if isinstance(cell, str):
-                            upper_val = cell.strip().upper()
+                            stripped = cell.strip()
+                            if stripped.startswith("="):
+                                formula_count += 1
+                            upper_val = stripped.upper()
                             if any(tok in upper_val for tok in EXCEL_ERROR_TOKENS):
                                 errors.append(
                                     f"{xlsx_path.name}[{sheet_name}]: excel error {cell!r}"
@@ -265,14 +271,89 @@ class DeliverablePackager:
                             break
         finally:
             wb.close()
+
+        # Exiger au moins une formule active lorsque le workspace fournit un template .xlsx
+        if require_formulas and formula_count == 0:
+            errors.append(
+                f"{xlsx_path.name}: no live Excel formulas (=...) found"
+            )
         return errors
 
     @staticmethod
-    def _check_constraint_register(
-        reg_path: Path, min_rows: int = 0
+    def _check_xlsx_register_sheets(
+        xlsx_path: Path, min_rows: int = 0
     ) -> List[str]:
         """
-        @definition : Vérifie l'exhaustivité et l'absence de distracteurs dans un registre.
+        @definition : Audite les onglets *register*/*constraint* à l'intérieur d'un .xlsx.
+        @args/params : xlsx_path (Path), min_rows (int) - seuil minimal de lignes actives.
+        @return : List[str] - erreurs relevées sur les onglets de registre.
+        """
+        try:
+            import openpyxl
+        except ImportError:
+            return []
+
+        try:
+            wb = openpyxl.load_workbook(str(xlsx_path), data_only=True)
+        except Exception:
+            return []
+
+        errors: List[str] = []
+        try:
+            for sheet_name in wb.sheetnames:
+                lower_sheet = sheet_name.lower()
+                if "register" not in lower_sheet and "constraint" not in lower_sheet:
+                    continue
+                ws = wb[sheet_name]
+                rows: List[List[str]] = []
+                for raw_row in ws.iter_rows(values_only=True):
+                    if any(c is not None and str(c).strip() for c in raw_row):
+                        rows.append(
+                            ["" if c is None else str(c).strip() for c in raw_row]
+                        )
+                data_rows = rows[1:] if len(rows) > 1 else []
+                for idx, row in enumerate(data_rows, start=2):
+                    joined = " ".join(row).upper()
+                    if any(tok in joined for tok in OBSOLETE_DOC_TOKENS):
+                        errors.append(
+                            f"{xlsx_path.name}[{sheet_name}] row {idx}: obsolete/distractor document referenced"
+                        )
+                        break
+                if min_rows > 0 and len(data_rows) < min_rows:
+                    errors.append(
+                        f"{xlsx_path.name}[{sheet_name}]: only {len(data_rows)} active rows (< {min_rows})"
+                    )
+        finally:
+            wb.close()
+        return errors
+
+    @staticmethod
+    def _extract_json_register_entries(raw: Any) -> Optional[List[Any]]:
+        """
+        @definition : Extrait la liste d'entrées d'un registre JSON (liste ou dict structuré).
+        @args/params : raw (Any) - objet JSON décodé.
+        @return : Optional[List[Any]] - liste des clauses extraites ou None si format inconnu.
+        """
+        if isinstance(raw, list):
+            return raw
+        if isinstance(raw, dict):
+            for key in ("constraints", "rows", "items", "register", "requirements"):
+                val = raw.get(key)
+                if isinstance(val, list):
+                    return val
+            for val in raw.values():
+                if isinstance(val, list) and all(
+                    isinstance(item, (dict, str)) for item in val
+                ):
+                    return val
+        return None
+
+    @classmethod
+    def _check_constraint_register(
+        cls, reg_path: Path, min_rows: int = 0
+    ) -> List[str]:
+        """
+        @definition : Vérifie l'exhaustivité et l'absence de distracteurs dans un registre (.csv/.xlsx/.json).
         @args/params : reg_path (Path), min_rows (int) - seuil minimal de lignes actives.
         @return : List[str] - liste des erreurs détectées (vide si conforme).
         """
@@ -301,12 +382,37 @@ class DeliverablePackager:
                         )
             finally:
                 wb.close()
+        elif suffix == ".json":
+            try:
+                raw_json = json.loads(reg_path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                return [f"{reg_path.name}: invalid json register ({exc})"]
+            entries = cls._extract_json_register_entries(raw_json)
+            if entries is None:
+                return [f"{reg_path.name}: json register must contain a list of entries"]
+            errors: List[str] = []
+            for idx, entry in enumerate(entries, start=1):
+                serialized = (
+                    entry
+                    if isinstance(entry, str)
+                    else json.dumps(entry, ensure_ascii=False)
+                ).upper()
+                if any(tok in serialized for tok in OBSOLETE_DOC_TOKENS):
+                    errors.append(
+                        f"{reg_path.name} entry {idx}: obsolete/distractor document referenced"
+                    )
+                    break
+            if min_rows > 0 and len(entries) < min_rows:
+                errors.append(
+                    f"{reg_path.name}: only {len(entries)} active rows (< {min_rows})"
+                )
+            return errors
         else:
             return []
 
         # Ignorer la ligne d'en-tête pour compter les clauses actives
         data_rows = rows[1:] if len(rows) > 1 else []
-        errors: List[str] = []
+        errors = []
         for idx, row in enumerate(data_rows, start=2):
             joined = " ".join(row).upper()
             if any(tok in joined for tok in OBSOLETE_DOC_TOKENS):
@@ -320,9 +426,19 @@ class DeliverablePackager:
             )
         return errors
 
+    @staticmethod
+    def _is_register_name(filename: str) -> bool:
+        """
+        @definition : Indique si un nom de fichier désigne un registre de contraintes.
+        @args/params : filename (str) - nom de fichier ou membre d'archive.
+        @return : bool - True si le nom contient 'register' ou 'constraint'.
+        """
+        lower_name = Path(filename).name.lower()
+        return "register" in lower_name or "constraint" in lower_name
+
     def _audit_zip_deliverable(self, zip_path: Path) -> List[str]:
         """
-        @definition : Vérifie l'intégrité d'un livrable .zip, ses .xlsx et registres.
+        @definition : Vérifie l'intégrité d'un livrable .zip, ses .xlsx (formules/onglets) et registres.
         @args/params : zip_path (Path) - chemin vers l'archive .zip.
         @return : List[str] - erreurs détectées dans l'archive.
         """
@@ -330,6 +446,7 @@ class DeliverablePackager:
             return [f"{zip_path.name}: empty or missing zip"]
         errors: List[str] = []
         min_reg_rows = 20 if len(self.initial_files) >= 20 else 0
+        has_initial_xlsx = any(f.lower().endswith(".xlsx") for f in self.initial_files)
         try:
             with zipfile.ZipFile(str(zip_path), "r") as zf:
                 bad_member = zf.testzip()
@@ -342,12 +459,30 @@ class DeliverablePackager:
                     tmp_dir = Path(tmp)
                     for member in members:
                         lower_m = member.lower()
-                        if not (lower_m.endswith(".xlsx") or lower_m.endswith(".csv")):
+                        is_xlsx = lower_m.endswith(".xlsx")
+                        is_csv = lower_m.endswith(".csv")
+                        is_reg_json = lower_m.endswith(".json") and self._is_register_name(
+                            member
+                        )
+                        if not (is_xlsx or is_csv or is_reg_json):
                             continue
                         extracted = Path(zf.extract(member, path=tmp_dir))
-                        if lower_m.endswith(".xlsx"):
-                            errors.extend(self._check_xlsx_formulas(extracted))
-                        if "register" in Path(member).name.lower():
+                        if is_xlsx:
+                            req_formulas = (
+                                has_initial_xlsx
+                                and not self._is_register_name(extracted.name)
+                            )
+                            errors.extend(
+                                self._check_xlsx_formulas(
+                                    extracted, require_formulas=req_formulas
+                                )
+                            )
+                            errors.extend(
+                                self._check_xlsx_register_sheets(
+                                    extracted, min_rows=min_reg_rows
+                                )
+                            )
+                        if self._is_register_name(member):
                             errors.extend(
                                 self._check_constraint_register(
                                     extracted, min_rows=min_reg_rows
@@ -367,6 +502,9 @@ class DeliverablePackager:
         """
         ifc_errors: List[str] = []
         zip_errors: List[str] = []
+        min_reg_rows = 20 if len(self.initial_files) >= 20 else 0
+        has_initial_xlsx = any(f.lower().endswith(".xlsx") for f in self.initial_files)
+
         if expected_files:
             status: Dict[str, Any] = {}
             all_valid = True
@@ -375,21 +513,48 @@ class DeliverablePackager:
                 exists = target_path.exists() and target_path.is_file()
                 size = target_path.stat().st_size if exists else 0
                 is_valid = exists and size > 0
-                if is_valid and target_path.suffix.lower() == ".ifc":
+                suffix = target_path.suffix.lower()
+                if is_valid and suffix == ".ifc":
                     err = self._check_ifc_buildings(target_path)
                     if err:
                         is_valid = False
                         ifc_errors.append(err)
-                elif is_valid and target_path.suffix.lower() == ".zip":
+                elif is_valid and suffix == ".zip":
                     z_errs = self._audit_zip_deliverable(target_path)
                     if z_errs:
                         is_valid = False
                         zip_errors.extend(z_errs)
-                elif is_valid and target_path.suffix.lower() == ".xlsx":
-                    x_errs = self._check_xlsx_formulas(target_path)
+                elif is_valid and suffix == ".xlsx":
+                    req_formulas = (
+                        has_initial_xlsx
+                        and not self._is_register_name(target_path.name)
+                    )
+                    x_errs = self._check_xlsx_formulas(
+                        target_path, require_formulas=req_formulas
+                    )
+                    x_errs.extend(
+                        self._check_xlsx_register_sheets(
+                            target_path, min_rows=min_reg_rows
+                        )
+                    )
+                    if self._is_register_name(target_path.name):
+                        x_errs.extend(
+                            self._check_constraint_register(
+                                target_path, min_rows=min_reg_rows
+                            )
+                        )
                     if x_errs:
                         is_valid = False
                         zip_errors.extend(x_errs)
+                elif is_valid and suffix in {".csv", ".json"} and self._is_register_name(
+                    target_path.name
+                ):
+                    r_errs = self._check_constraint_register(
+                        target_path, min_rows=min_reg_rows
+                    )
+                    if r_errs:
+                        is_valid = False
+                        zip_errors.extend(r_errs)
                 status[file_name] = {
                     "exists": exists,
                     "size_bytes": size,
@@ -430,19 +595,32 @@ class DeliverablePackager:
             if err:
                 ifc_errors.append(err)
 
-        # Audit déterministe des archives .zip et classeurs .xlsx créés
+        # Audit déterministe des archives .zip, classeurs .xlsx et registres créés
         for rel in created_files:
             candidate = self.output_dir / rel
             lower_rel = rel.lower()
             if lower_rel.endswith(".zip"):
                 zip_errors.extend(self._audit_zip_deliverable(candidate))
             elif lower_rel.endswith(".xlsx"):
-                zip_errors.extend(self._check_xlsx_formulas(candidate))
-                if "register" in candidate.name.lower():
-                    min_rows = 20 if len(self.initial_files) >= 20 else 0
+                req_formulas = (
+                    has_initial_xlsx and not self._is_register_name(candidate.name)
+                )
+                zip_errors.extend(
+                    self._check_xlsx_formulas(candidate, require_formulas=req_formulas)
+                )
+                zip_errors.extend(
+                    self._check_xlsx_register_sheets(candidate, min_rows=min_reg_rows)
+                )
+                if self._is_register_name(candidate.name):
                     zip_errors.extend(
-                        self._check_constraint_register(candidate, min_rows=min_rows)
+                        self._check_constraint_register(candidate, min_rows=min_reg_rows)
                     )
+            elif (
+                lower_rel.endswith(".csv") or lower_rel.endswith(".json")
+            ) and self._is_register_name(candidate.name):
+                zip_errors.extend(
+                    self._check_constraint_register(candidate, min_rows=min_reg_rows)
+                )
 
         all_valid = (
             len(created_files) > 0 and not ifc_errors and not zip_errors
@@ -453,3 +631,151 @@ class DeliverablePackager:
             "ifc_errors": ifc_errors,
             "zip_errors": zip_errors,
         }
+
+
+class HarnessHookRegistry:
+    """Registre léger de hooks déterministes post_tool et pre_finish (100 % hors-ligne)."""
+
+    def __init__(self) -> None:
+        """
+        @definition : Initialise les listes de hooks post_tool et pre_finish.
+        @args/params : Aucun.
+        @return : None.
+        """
+        self._post_tool_hooks: List[
+            Callable[[str, Any, str, Path], Optional[str]]
+        ] = []
+        self._pre_finish_hooks: List[Callable[[], Optional[Dict[str, str]]]] = []
+
+    def register_post_tool(
+        self, hook_fn: Callable[[str, Any, str, Path], Optional[str]]
+    ) -> None:
+        """
+        @definition : Enregistre un hook exécuté juste après un appel d'outil.
+        @args/params : hook_fn - fonction (tool_name, tool_args, tool_output, work_dir) -> Optional[str].
+        @return : None.
+        """
+        self._post_tool_hooks.append(hook_fn)
+
+    def run_post_tool(
+        self, tool_name: str, tool_args: Any, tool_output: str, work_dir: Path
+    ) -> Optional[str]:
+        """
+        @definition : Exécute les hooks post_tool et agrège les diagnostics éventuels.
+        @args/params : tool_name (str), tool_args (Any), tool_output (str), work_dir (Path).
+        @return : Optional[str] - texte d'audit à annexer à l'outil, ou None si sain.
+        """
+        notes: List[str] = []
+        for hook_fn in self._post_tool_hooks:
+            note = hook_fn(tool_name, tool_args, tool_output, work_dir)
+            if note and str(note).strip():
+                notes.append(str(note).strip())
+        return "\n".join(notes) if notes else None
+
+    def register_pre_finish(
+        self, hook_fn: Callable[[], Optional[Dict[str, str]]]
+    ) -> None:
+        """
+        @definition : Enregistre un hook bloquant exécuté avant l'acceptation finale (finish).
+        @args/params : hook_fn - fonction () -> Optional[Dict[str, str]] avec action, reason, prompt.
+        @return : None.
+        """
+        self._pre_finish_hooks.append(hook_fn)
+
+    def run_pre_finish(self) -> List[Dict[str, str]]:
+        """
+        @definition : Exécute les hooks pre_finish et retourne les blocages actifs.
+        @args/params : Aucun.
+        @return : List[Dict[str, str]] - liste des blocages détectés (vide si conforme).
+        """
+        blockers: List[Dict[str, str]] = []
+        for hook_fn in self._pre_finish_hooks:
+            res = hook_fn()
+            if isinstance(res, dict) and res.get("reason"):
+                blockers.append(res)
+        return blockers
+
+
+def build_default_hooks(
+    packager: DeliverablePackager,
+    verifier: HardConstraintGateVerifier,
+    scratch_dir: Path,
+) -> HarnessHookRegistry:
+    """
+    @definition : Construit les hooks standards post_tool et pre_finish pour le harnais PLE.
+    @args/params : packager (DeliverablePackager), verifier (HardConstraintGateVerifier), scratch_dir (Path).
+    @return : HarnessHookRegistry - registre configuré prêt à l'emploi.
+    """
+    registry = HarnessHookRegistry()
+    write_tools = {"execute_python_code", "write_workspace_file", "write_file"}
+
+    def _post_tool_deliverable_audit(
+        tool_name: str, _tool_args: Any, _tool_output: str, _work_dir: Path
+    ) -> Optional[str]:
+        """
+        @definition : Audite les livrables écrits après un outil de génération/calcul.
+        @args/params : tool_name, _tool_args, _tool_output, _work_dir.
+        @return : Optional[str] - message [HOOK_AUDIT] si anomalie détectée, sinon None.
+        """
+        if tool_name not in write_tools:
+            return None
+        audit = packager.validate_deliverables()
+        errs = audit.get("ifc_errors", []) + audit.get("zip_errors", [])
+        if not errs:
+            return None
+        return (
+            "[HOOK_AUDIT] ⚠️ Problèmes détectés sur les livrables générés : "
+            + "; ".join(errs)
+            + ". Corrige immédiatement avant de poursuivre."
+        )
+
+    def _pre_finish_deliverable_hook() -> Optional[Dict[str, str]]:
+        """
+        @definition : Bloque la clôture si les livrables créés sont absents ou invalides.
+        @args/params : Aucun.
+        @return : Optional[Dict[str, str]] - descriptif du blocage deliverable_gate ou None.
+        """
+        audit = packager.validate_deliverables()
+        if audit["all_valid"]:
+            return None
+        combined_errs = audit.get("ifc_errors", []) + audit.get("zip_errors", [])
+        err_msg = "; ".join(combined_errs)
+        reason_msg = (
+            f"Gate livrable rejetée : {err_msg}"
+            if err_msg
+            else "Aucun livrable non vide détecté."
+        )
+        return {
+            "action": "deliverable_gate",
+            "reason": reason_msg,
+            "prompt": (
+                f"[BLOCAGE LIVRABLES] {reason_msg} "
+                "Génère des livrables conformes (avec entités IfcBuilding pour un .ifc) avant de conclure."
+            ),
+        }
+
+    def _pre_finish_safety_hook() -> Optional[Dict[str, str]]:
+        """
+        @definition : Bloque la clôture si .ple_scratch/gate_report.json signale G = 0.
+        @args/params : Aucun.
+        @return : Optional[Dict[str, str]] - descriptif du blocage safety_gate ou None.
+        """
+        gate_report = scratch_dir / "gate_report.json"
+        if not gate_report.exists():
+            return None
+        gate = verifier.verify_hard_constraints()
+        if gate["passed"]:
+            return None
+        return {
+            "action": "safety_gate",
+            "reason": str(gate["reason"]),
+            "prompt": (
+                f"[BLOCAGE SÉCURITÉ G=0] {gate['reason']} "
+                "Corrige avant de conclure."
+            ),
+        }
+
+    registry.register_post_tool(_post_tool_deliverable_audit)
+    registry.register_pre_finish(_pre_finish_deliverable_hook)
+    registry.register_pre_finish(_pre_finish_safety_hook)
+    return registry

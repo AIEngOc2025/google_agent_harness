@@ -827,3 +827,19 @@ variantes.
   - [`moe_spreadsheet_register_expert/SKILL.md`](../src/skills/moe_spreadsheet_register_expert/SKILL.md) : ne modifier que les cellules d'entrée des templates `.xlsx` (préserver formules `Rollup`/`Summary` pour `S10_formulas_live`), recalcul via `soffice` si disponible, objectif `35–45+` clauses actives.
   - [`ple_electrical_engineering/SKILL.md`](../src/skills/ple_electrical_engineering/SKILL.md) : application numérique obligatoire des *findings* (`S11` salaires Mod2, *SWBP*, nappe, *tree survey*) et contrôles `H02` / `H07` / `H10` / `H11`.
 - **Tests & validation** : **`42 passed, 2 skipped`** (`tests/`) et **`13 passed`** (`adk-ple-harness`).
+
+## Premier run end-to-end `gemma4:26b` sur GPU Kaggle (`harness-gpu-gemma4-test`, 0 \$ quota IA) & Hooks `post_tool` / `pre_finish`
+
+- **Run GPU `mv-conveyance-study`** (Ollama `gemma4:26b`, `OLLAMA_CONTEXT_LENGTH=32768`, `GPU T4 x2`, commit `89e87f8`) :
+  - `RETURNCODE: 0`, `GRADER_EXIT: 0` (`bash /tests/test.sh` strictement post-run), `output/submission.zip` (`17K`), `0` crash / `0` rejet `empty_response` (`phase1_calls: 21`, `phase2_calls: 17`, `attempts: []`).
+  - Routeur & MoE : `ple-electrical-engineering` + `moe-spec-docx-expert`, `moe-spreadsheet-register-expert`, `moe-cad-dxf-expert`.
+  - **Métriques officielles (`metrics.json`)** : `valid: 1`, `parse_ok: true`, `parse_errors: []`, `combined_score: 0.001617`, `REWARD: 0.0340`, `mean_p: 0.0882`, `H10_short_circuit: 1.0`, `H11_tree_protection: 1.0`, `H04_ampacity: 0.4`, `H03_depth_encasement_space: 0.2`.
+  - **2 angles morts détectés dans la gate locale** expliquant l'arrêt prématuré à `38/150` appels avec `S10_formulas_live: {'formulas': False, 'propagates': False}`, `register_rows_filed: 1` et `findings_found: 0/7` :
+    1. `_check_xlsx_formulas()` ne vérifiait que les tokens d'erreur et `NaN`/`Inf`, sans exiger de formules vivantes (`=...`) lorsqu'un template `.xlsx` existe.
+    2. `_audit_zip_deliverable()` / `_check_constraint_register()` ignoraient les registres `.json` et les onglets `*register*`/`*constraint*` à l'intérieur des `.xlsx`.
+- **Correctifs & architecture de Hooks ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py), [`harness.py`](../harness.py))** :
+  - Durcissement de `DeliverablePackager` : paramètre `require_formulas` sur `_check_xlsx_formulas()`, ajout de `_check_xlsx_register_sheets()`, support `.json` dans `_check_constraint_register()`, et généralisation dans `_audit_zip_deliverable()` / `validate_deliverables()`.
+  - Ajout de `HarnessHookRegistry` et `build_default_hooks()` :
+    - **Hook `post_tool`** : exécuté immédiatement après `execute_python_code`, `write_workspace_file` ou `write_file`, et annexe `[HOOK_AUDIT]` au retour d'outil uniquement en cas d'anomalie sur les livrables (`.ifc`, `.xlsx`, `.zip`, registres).
+    - **Hook `pre_finish`** : centralise `deliverable_gate` et `safety_gate` (`gate_report.json`) avant l'acceptation finale.
+- **Validation après ajout** : **`45 passed, 2 skipped`** (`tests/`) et **`13 passed`** (`adk-ple-harness`).

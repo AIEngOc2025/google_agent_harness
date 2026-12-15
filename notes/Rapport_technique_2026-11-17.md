@@ -697,3 +697,14 @@ contrôleur et du vérificateur reste donc non démontrée.
 - **Tolérance *thinking*-only ([`harness.py`](../harness.py))** : les réponses Phase 2 vides sans `tool_calls` (cas `gemma4:26b`) sont relancées via `_record_gate_rejection` (`max_gate_rejections=3`) au lieu d'avorter au 1er tour.
 - **Skills (`src/skills/` & `adk-ple-harness/app/skills/`)** : mise à jour de `moe_spreadsheet_register_expert` (préservation et propagation des formules `S10`, registre `35–45+` lignes) et `ple_electrical_engineering` (chaîne *Findings → Calculs* pour `S11` et contrôles `H02`/`H07`/`H10`/`H11`).
 - **Tests** : **`42 passed, 2 skipped`** (`tests/test_ifc_synthetic.py`, `tests/test_skill_router.py` étendus) et **`13 passed`** (`adk-ple-harness`).
+
+### Validation GPU `gemma4:26b` (`mv-conveyance-study`) & architecture de hooks `post_tool` / `pre_finish` (15 décembre 2026)
+
+- **Exécution GPU Kaggle (`harness-gpu-gemma4-test`, Ollama `gemma4:26b`, `OLLAMA_CONTEXT_LENGTH=32768`, 0 \$ quota IA)** :
+  - Premier run complet réussi sans erreur ni rejet `empty_response` (`RETURNCODE: 0`, `phase1_calls: 21`, `phase2_calls: 17`, `attempts: []`), archive `output/submission.zip` (`17K`), `GRADER_EXIT: 0` (`bash /tests/test.sh` post-run).
+  - Score officiel : `valid: 1` (`parse_ok: true`), `combined_score: 0.001617`, `REWARD: 0.0340`, `mean_p: 0.0882`, `H10_short_circuit: 1.0`, `H11_tree_protection: 1.0`, `H04_ampacity: 0.4`, `H03_depth_encasement_space: 0.2`.
+  - Écarts observés : `S10_formulas_live: {'formulas': False, 'propagates': False}`, `register_rows_filed: 1` (`39` clauses manquantes), `findings_found: 0/7` — les 2 angles morts de la gate locale ayant laissé passer le `finish` à `38/150` appels.
+- **Correctifs + Hooks (`src/ple_hybrid_harness.py`, `harness.py`)** :
+  - `DeliverablePackager` durci : `require_formulas=True` dès qu'un template `.xlsx` figure dans `initial_files`, contrôle des onglets `*register*`/`*constraint*` via `_check_xlsx_register_sheets()`, et prise en charge des registres `.json` dans `_check_constraint_register()`.
+  - `HarnessHookRegistry` + `build_default_hooks()` : injection immédiate de `[HOOK_AUDIT]` via le hook `post_tool` après écriture/exécution si un livrable présente un défaut, et centralisation de `deliverable_gate` / `safety_gate` dans le hook `pre_finish`.
+  - Validation : **`45 passed, 2 skipped`** (`tests/`) et **`13 passed`** (`adk-ple-harness`).

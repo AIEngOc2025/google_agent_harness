@@ -38,6 +38,7 @@ from src.ple_hybrid_harness import (
     DocumentMetadataIndexer,
     HardConstraintGateVerifier,
     DeliverablePackager,
+    build_default_hooks,
 )
 
 
@@ -384,6 +385,7 @@ async def run_agent(
 
     verifier = HardConstraintGateVerifier(config.SCRATCH_DIR)
     packager = DeliverablePackager(config.OUTPUT_DIR, initial_files)
+    hooks = build_default_hooks(packager, verifier, config.SCRATCH_DIR)
 
     resolved_str = str(work_dir.resolve()) if local_exists else str(work_dir)
     rel_paths = [f["rel_path"] for f in project_index.get("files", [])]
@@ -627,6 +629,7 @@ async def run_bi_model_agent(
     rel_paths = [f["rel_path"] for f in project_index.get("files", [])]
     verifier = HardConstraintGateVerifier(config.SCRATCH_DIR)
     packager = DeliverablePackager(config.OUTPUT_DIR, initial_files)
+    hooks = build_default_hooks(packager, verifier, config.SCRATCH_DIR)
 
     all_tools = get_openai_tools_schema()
     phase1_tools = [
@@ -797,6 +800,11 @@ async def run_bi_model_agent(
                     tc_fn["arguments"] if isinstance(tc_fn, dict) else tc_fn.arguments
                 )
                 out = await run_tool(session, tc_name, tc_args, work_dir=work_dir)
+                # Hook post_tool : audit immédiat des livrables écrits sans attendre finish
+                if local_exists and config.STRICT_SAFETY_GATE_G:
+                    hook_note = hooks.run_post_tool(tc_name, tc_args, out, work_dir)
+                    if hook_note:
+                        out = f"{out}\n\n{hook_note}"
                 p2_messages.append(
                     {"role": "tool", "tool_call_id": tc_id, "content": out}
                 )
@@ -818,51 +826,22 @@ async def run_bi_model_agent(
             )
             continue
 
-        # Vérification locale des livrables et de la porte G = 1 avant acceptation
+        # Hooks pre_finish : audit local des livrables et de la porte G = 1 avant acceptation
         if local_exists and config.STRICT_SAFETY_GATE_G:
-            audit = packager.validate_deliverables()
-            if not audit["all_valid"]:
-                combined_errs = audit.get("ifc_errors", []) + audit.get(
-                    "zip_errors", []
-                )
-                err_msg = "; ".join(combined_errs)
-                reason_msg = (
-                    f"Gate livrable rejetée : {err_msg}"
-                    if err_msg
-                    else "Aucun livrable non vide détecté."
-                )
+            blockers = hooks.run_pre_finish()
+            if blockers:
+                blocker = blockers[0]
                 consecutive_gate_rejections = _record_gate_rejection(
                     memory=memory,
                     phase2_calls=phase2_calls,
-                    action="deliverable_gate",
-                    reason=reason_msg,
+                    action=blocker["action"],
+                    reason=blocker["reason"],
                     consecutive_rejections=consecutive_gate_rejections,
                     max_rejections=max_gate_rejections,
                     p2_messages=p2_messages,
-                    prompt_text=(
-                        f"[BLOCAGE LIVRABLES] {reason_msg} "
-                        "Génère des livrables conformes (avec entités IfcBuilding pour un .ifc) avant de conclure."
-                    ),
+                    prompt_text=blocker["prompt"],
                 )
                 continue
-            gate_report = config.SCRATCH_DIR / "gate_report.json"
-            if gate_report.exists():
-                gate = verifier.verify_hard_constraints()
-                if not gate["passed"]:
-                    consecutive_gate_rejections = _record_gate_rejection(
-                        memory=memory,
-                        phase2_calls=phase2_calls,
-                        action="safety_gate",
-                        reason=str(gate["reason"]),
-                        consecutive_rejections=consecutive_gate_rejections,
-                        max_rejections=max_gate_rejections,
-                        p2_messages=p2_messages,
-                        prompt_text=(
-                            f"[BLOCAGE SÉCURITÉ G=0] {gate['reason']} "
-                            "Corrige avant de conclure."
-                        ),
-                    )
-                    continue
 
         memory.set_fact("phase2_calls", phase2_calls)
         memory.save()
