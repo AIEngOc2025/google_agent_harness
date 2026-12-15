@@ -657,3 +657,13 @@ contrôleur et du vérificateur reste donc non démontrée.
 
 - **Moyenne 4 spécialités (`1` run/tâche)** : **`0.261`** (`4/4` routages de skills exacts).
 - **Quota IA Kaggle restant** : Daily `$3.82 / $10.00`, Monthly `$92.87 / $100.00` (`$7.13` disponibles).
+
+### Architecture Orchestrateur Phase 2 & MoE par type de fichiers (15 décembre 2026)
+
+- **Principe (mono-modèle conforme `AGENTS.md`)** : Phase 1 conserve l'inventaire et l'extraction ciblée ; à l'entrée en Phase 2, un orchestrateur active (1) la skill de discipline (`ple-{civil,electrical,mechanical,structural}-engineering`) et (2) uniquement les **experts MoE** correspondant aux extensions de fichiers présentes (`select_moe_experts()`).
+- **4 nouveaux experts créés** (`src/skills/` et `adk-ple-harness/app/skills/`) :
+  - `moe-spec-docx-expert` (`.pdf`, `.docx`)
+  - `moe-spreadsheet-register-expert` (`.xlsx`, `.csv`)
+  - `moe-cad-dxf-expert` (`.dxf`, `.png`)
+  - `moe-bim-ifc-expert` (`.ifc`, `.ply`)
+- **Intégration & tests** : [`src/skill_router.py`](../src/skill_router.py), [`adk-ple-harness/app/skill_router.py`](../adk-ple-harness/app/skill_router.py), [`harness.py`](../harness.py) (`WorkingMemory` stocke `moe_experts`), et `test_moe_experts_load_and_route_by_file_types` dans [`tests/test_skill_router.py`](../tests/test_skill_router.py). Suite locale : **`40 passed, 2 skipped`** (`tests/`) et **`13 passed`** (`adk-ple-harness`).

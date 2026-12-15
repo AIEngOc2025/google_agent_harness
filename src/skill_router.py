@@ -2,7 +2,7 @@
 
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 SKILLS_ROOT = Path(__file__).resolve().parent / "skills"
 
@@ -19,6 +19,18 @@ DISCIPLINE_NAMES: Dict[str, str] = {
     "mechanical": "ple-mechanical-engineering",
     "structural": "ple-structural-engineering",
 }
+
+# Experts MoE Phase 2 activés selon les types de fichiers présents dans le workspace
+MOE_EXPERT_SPECS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
+    ("moe-spec-docx-expert", "moe_spec_docx_expert", (".pdf", ".docx")),
+    (
+        "moe-spreadsheet-register-expert",
+        "moe_spreadsheet_register_expert",
+        (".xlsx", ".csv"),
+    ),
+    ("moe-cad-dxf-expert", "moe_cad_dxf_expert", (".dxf", ".png")),
+    ("moe-bim-ifc-expert", "moe_bim_ifc_expert", (".ifc", ".ply")),
+)
 
 # Mots-clés pondérés par discipline issus de la caractérisation des 29 tâches PLE
 DISCIPLINE_KEYWORDS: Dict[str, Tuple[Tuple[str, int], ...]] = {
@@ -250,6 +262,45 @@ def load_discipline_skill(
     return strip_yaml_frontmatter(raw_text)
 
 
+def select_moe_experts(
+    file_paths: Optional[Sequence[str]] = None,
+    instruction: str = "",
+) -> List[str]:
+    """
+    @definition : sélectionne les experts MoE Phase 2 selon les extensions de fichiers
+    @args/params : file_paths (Optional[Sequence[str]]), instruction (str)
+    @return : List[str] noms ordonnés des experts MoE activés
+    """
+    lowered_paths = [str(p).lower() for p in (file_paths or [])]
+    lowered_inst = (instruction or "").lower()
+    active: List[str] = []
+    for expert_name, _, extensions in MOE_EXPERT_SPECS:
+        matched_path = any(
+            p.endswith(ext) for p in lowered_paths for ext in extensions
+        )
+        matched_inst = any(ext in lowered_inst for ext in extensions)
+        if matched_path or matched_inst:
+            active.append(expert_name)
+    return active
+
+
+def load_moe_expert_skill(
+    expert_name: str, skills_root: Path = SKILLS_ROOT
+) -> str:
+    """
+    @definition : charge le contenu Markdown d'un expert MoE Phase 2
+    @args/params : expert_name (str), skills_root (Path)
+    @return : str instructions spécialisées de l'expert MoE
+    """
+    spec_map = {name: folder for name, folder, _ in MOE_EXPERT_SPECS}
+    if expert_name not in spec_map:
+        raise ValueError(f"Expert MoE inconnu : {expert_name!r}")
+    skill_file = skills_root / spec_map[expert_name] / "SKILL.md"
+    if not skill_file.is_file():
+        raise FileNotFoundError(f"Skill MoE introuvable : {skill_file}")
+    return strip_yaml_frontmatter(skill_file.read_text(encoding="utf-8"))
+
+
 def build_phase2_system_prompt(
     base_prompt: str,
     instruction: str,
@@ -257,11 +308,11 @@ def build_phase2_system_prompt(
     exploration_summary: str = "",
     domain_hint: Optional[str] = None,
     skills_root: Path = SKILLS_ROOT,
-) -> Dict[str, str]:
+) -> Dict[str, Any]:
     """
-    @definition : assemble le prompt système de Phase 2 enrichi par la skill de discipline
+    @definition : assemble le prompt Phase 2 (discipline + orchestrateur + experts MoE)
     @args/params : base_prompt, instruction, file_paths, exploration_summary, domain_hint
-    @return : Dict[str, str] dictionnaire {'discipline', 'skill_name', 'system_prompt'}
+    @return : Dict[str, Any] {'discipline', 'skill_name', 'moe_experts', 'system_prompt'}
     """
     # détection de la discipline et chargement de la skill correspondante
     discipline = detect_engineering_discipline(
@@ -273,14 +324,49 @@ def build_phase2_system_prompt(
     skill_body = load_discipline_skill(discipline, skills_root=skills_root)
     skill_name = DISCIPLINE_NAMES[discipline]
 
-    # composition du prompt système pour le modèle de raisonnement final
-    composed = (
-        f"{base_prompt.rstrip()}\n\n"
-        f"--- SKILL SPÉCIALISÉE ACTIVÉE : {skill_name} ({discipline.upper()}) ---\n"
-        f"{skill_body}"
+    # sélection MoE selon la signature des fichiers du workspace
+    moe_experts = select_moe_experts(
+        file_paths=file_paths, instruction=instruction
     )
+    moe_sections: List[str] = []
+    for expert_name in moe_experts:
+        expert_file = (
+            skills_root
+            / dict((n, f) for n, f, _ in MOE_EXPERT_SPECS)[expert_name]
+            / "SKILL.md"
+        )
+        if expert_file.is_file():
+            moe_sections.append(
+                f"--- EXPERT MoE ACTIVÉ : {expert_name} ---\n"
+                f"{strip_yaml_frontmatter(expert_file.read_text(encoding='utf-8'))}"
+            )
+
+    orchestrator_block = ""
+    if moe_experts:
+        orchestrator_block = (
+            "\n\n--- ORCHESTRATEUR PHASE 2 (ROUTAGE MoE PAR TYPE DE FICHIERS) ---\n"
+            f"Experts activés : {', '.join(moe_experts)}.\n"
+            "Séquence imposée : (1) purger distracteurs et extraire 100 % des clauses dures, "
+            "(2) optimiser sous contrainte G=1 via Python/scipy, "
+            "(3) produire plans/modèles/tableurs cohérents, "
+            "(4) auditer toutes les contraintes dans .ple_scratch/gate_report.json avant finish."
+        )
+
+    # composition du prompt système pour le modèle de raisonnement final
+    composed_parts = [
+        base_prompt.rstrip(),
+        (
+            f"--- SKILL SPÉCIALISÉE ACTIVÉE : {skill_name} ({discipline.upper()}) ---\n"
+            f"{skill_body}"
+        ),
+    ]
+    if orchestrator_block:
+        composed_parts.append(orchestrator_block.strip())
+    composed_parts.extend(moe_sections)
+
     return {
         "discipline": discipline,
         "skill_name": skill_name,
-        "system_prompt": composed,
+        "moe_experts": moe_experts,
+        "system_prompt": "\n\n".join(composed_parts),
     }

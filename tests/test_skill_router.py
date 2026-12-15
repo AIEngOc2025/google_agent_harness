@@ -13,9 +13,12 @@ from eval.synthetic import ScriptedMessage, SyntheticSession
 from harness import run_bi_model_agent
 from src.skill_router import (
     DISCIPLINE_NAMES,
+    MOE_EXPERT_SPECS,
     build_phase2_system_prompt,
     detect_engineering_discipline,
     load_discipline_skill,
+    load_moe_expert_skill,
+    select_moe_experts,
 )
 
 
@@ -265,3 +268,44 @@ def test_bi_model_agent_stops_after_max_consecutive_gate_rejections(
         )
     # 1 appel Phase 1 + 3 appels Phase 2 rejetés -> arrêt immédiat à 4 appels
     assert client.calls == 4
+
+
+def test_moe_experts_load_and_route_by_file_types() -> None:
+    """
+    @definition : vérifie le chargement des 4 experts MoE et leur routage par type de fichier
+    @args/params : aucun
+    @return : None
+    """
+    for expert_name, _, _ in MOE_EXPERT_SPECS:
+        body = load_moe_expert_skill(expert_name)
+        assert not body.startswith("---")
+        assert expert_name in body
+
+    # Cas 1 : mécanique avec .png uniquement -> seul moe-cad-dxf-expert
+    mech = select_moe_experts(
+        file_paths=["input/A-101.png", "input/E-101.png"],
+        instruction="Clash-free MEP routing outputting solution.py",
+    )
+    assert mech == ["moe-cad-dxf-expert"]
+
+    # Cas 2 : électrique avec .pdf/.xlsx/.dxf -> 3 experts (sans BIM IFC)
+    elec = select_moe_experts(
+        file_paths=["specs.pdf", "schedule.xlsx", "site.dxf"],
+        instruction="Conveyance study",
+    )
+    assert elec == [
+        "moe-spec-docx-expert",
+        "moe-spreadsheet-register-expert",
+        "moe-cad-dxf-expert",
+    ]
+
+    # Cas 3 : structures avec .pdf/.xlsx/.dxf/.ifc/.ply -> les 4 experts + orchestrateur
+    routed = build_phase2_system_prompt(
+        base_prompt="BASE",
+        instruction="Wind diaphragm shear design",
+        file_paths=["code.pdf", "loads.xlsx", "plan.dxf", "asbuilt.ifc", "scan.ply"],
+    )
+    assert routed["discipline"] == "structural"
+    assert len(routed["moe_experts"]) == 4
+    assert "ORCHESTRATEUR PHASE 2 (ROUTAGE MoE PAR TYPE DE FICHIERS)" in routed["system_prompt"]
+    assert "EXPERT MoE ACTIVÉ : moe-spreadsheet-register-expert" in routed["system_prompt"]

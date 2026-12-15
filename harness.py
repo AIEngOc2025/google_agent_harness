@@ -729,6 +729,7 @@ async def run_bi_model_agent(
     memory.set_fact("phase1_calls", phase1_calls)
     memory.set_fact("discipline", routed["discipline"])
     memory.set_fact("skill_name", routed["skill_name"])
+    memory.set_fact("moe_experts", routed.get("moe_experts", []))
     memory.save()
 
     # Phase 2 : modélisation physique, optimisation et validation par le modèle fort
@@ -850,6 +851,7 @@ async def run_bi_model_agent(
             "final_message": str(content),
             "discipline": routed["discipline"],
             "skill_name": routed["skill_name"],
+            "moe_experts": routed.get("moe_experts", []),
             "phase1_calls": phase1_calls,
             "phase2_calls": phase2_calls,
         }

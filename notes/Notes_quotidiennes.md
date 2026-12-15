@@ -780,3 +780,16 @@ variantes.
   - *Génie électrique* (`0.0096`) : seulement `4` lignes déposées dans `constraint_register` (`39` clauses dures manquantes `R01`–`R37`, `R40`, `R41`), unité `%` vs décimal (`0.095` vs `9.5`) et formules Excel non propagées (`S10_formulas_live: propagates=False`).
   - *Structures* (`0.0355`) : précision parfaite (`1.0`, `21` lignes sans erreur), mais rappel partiel (`recall_hard=0.455`) et incohérences d'accord entre feuilles/plans DXF (`F9`, `F10`, `F12`, `G13`, `G14`).
 - **Quota IA Kaggle observé** : Daily `$3.82 / $10.00`, Monthly `$92.87 / $100.00` (`$7.13` mensuels restants).
+
+## Orchestrateur Phase 2 & Mixture-of-Experts (MoE) par type de fichiers
+
+- **Architecture implémentée (100 % conforme mono-modèle PLE)** :
+  - Ajout de **4 skills experts MoE** sous `src/skills/` et `adk-ple-harness/app/skills/` :
+    - `moe-spec-docx-expert` (`.pdf`, `.docx`) : `extract_pdf_cascade`, purge distracteurs, numérotation manuelle `.docx`, pas de copie verbatim $\ge 16$ mots.
+    - `moe-spreadsheet-register-expert` (`.xlsx`, `.csv`) : couverture exhaustive du `constraint_register`, unités `%` vs décimal (`S06`), propagation des formules Excel (`S10`), zéro `NaN`/`Inf`, accord inter-feuilles (`F9`/`F10`/`F12`).
+    - `moe-cad-dxf-expert` (`.dxf`, `.png`) : lecture `ezdxf` / grilles 2D, `LWPOLYLINE` fermées + `TEXT`/`MTEXT`, accord Plans ↔ Tableurs ↔ PDF (`G1`/`G13`/`G14`).
+    - `moe-bim-ifc-expert` (`.ifc`, `.ply`) : schéma IFC4 STEP, `IfcBuilding`, `ROAD_CLEARANCE_GATE`, exécution isolée `solution.py`.
+  - **Orchestrateur & routeur MoE ([`src/skill_router.py`](../src/skill_router.py), [`adk-ple-harness/app/skill_router.py`](../adk-ple-harness/app/skill_router.py), [`harness.py`](../harness.py))** :
+    - `select_moe_experts()` active uniquement les experts correspondant aux extensions présentes dans le workspace (*Progressive Disclosure*, zéro surcharge de contexte).
+    - `build_phase2_system_prompt()` injecte la skill de discipline + le plan séquentiel de l'orchestrateur + les experts MoE actifs ; `WorkingMemory` enregistre `moe_experts`.
+  - **Validation locale** : **`40 passed, 2 skipped`** (`tests/`) et **`13 passed`** (`adk-ple-harness`).
