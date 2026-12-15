@@ -402,3 +402,139 @@ def test_bi_model_agent_recovers_from_thinking_only_empty_response(
             )
         )
     assert empty_client.calls == 4
+
+
+def test_compact_messages_preserves_tool_pairs_and_hook_audit() -> None:
+    """
+    @definition : vérifie la compaction déterministe, la conservation de [HOOK_AUDIT] et l'intégrité des paires tool
+    @args/params : aucun
+    @return : None
+    """
+    from harness import _compact_messages, _estimate_messages_chars
+
+    messages: List[Dict[str, Any]] = [
+        {"role": "system", "content": "SYSTEM_PROMPT"},
+        {"role": "user", "content": "USER_INSTRUCTION"},
+    ]
+    # Ancien échange avec grosse sortie d'outil + [HOOK_AUDIT] en fin de message
+    messages.append(
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {"id": "call_old", "type": "function", "function": {"name": "execute_python_code", "arguments": "{}"}}
+            ],
+        }
+    )
+    messages.append(
+        {
+            "role": "tool",
+            "tool_call_id": "call_old",
+            "content": ("X" * 1800) + "\n[HOOK_AUDIT] no live Excel formulas",
+        }
+    )
+    # 6 échanges récents (12 messages) devant être conservés intacts
+    for i in range(6):
+        messages.append(
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": f"call_{i}", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+                ],
+            }
+        )
+        messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": f"call_{i}",
+                "content": f"ok_{i}",
+            }
+        )
+
+    # Cas 1 : passe 1 seule suffit si keep_recent=12 garde la récence intacte
+    compacted = _compact_messages(
+        messages, max_chars=2400, keep_recent=12, older_tool_limit=120
+    )
+    assert compacted[0]["content"] == "SYSTEM_PROMPT"
+    assert compacted[1]["content"] == "USER_INSTRUCTION"
+    assert _estimate_messages_chars(compacted) <= 2400
+    assert any("[HOOK_AUDIT] no live Excel formulas" in str(m.get("content", "")) for m in compacted)
+    assert compacted[-1]["content"] == "ok_5"
+    # Vérifier qu'aucun message tool orphelin ne précède un assistant(tool_calls)
+    for idx in range(2, len(compacted)):
+        if compacted[idx].get("role") == "tool":
+            prev = compacted[idx - 1]
+            assert prev.get("role") in ("assistant", "tool")
+
+    # Cas 2 : passe 2 supprime les groupes complets les plus anciens et insère [CONTEXT_COMPACTED]
+    tight = _compact_messages(
+        messages, max_chars=500, keep_recent=4, older_tool_limit=80
+    )
+    assert tight[0]["content"] == "SYSTEM_PROMPT"
+    assert tight[1]["content"] == "USER_INSTRUCTION"
+    assert "[CONTEXT_COMPACTED]" in str(tight[2].get("content", ""))
+    assert tight[3].get("role") != "tool"
+    assert tight[-1]["content"] == "ok_5"
+
+
+def test_completion_retries_once_on_context_length_error() -> None:
+    """
+    @definition : vérifie la compaction agressive et la relance unique sur erreur context length
+    @args/params : aucun
+    @return : None
+    """
+    from harness import _create_completion_with_compaction, _estimate_messages_chars
+
+    class ContextOverflowOnceClient:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.seen_sizes: List[int] = []
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(create=self.create)
+            )
+
+        async def create(self, **kwargs: Any) -> Any:
+            self.calls += 1
+            msgs = kwargs["messages"]
+            self.seen_sizes.append(_estimate_messages_chars(msgs))
+            if self.calls == 1:
+                raise RuntimeError(
+                    "Error code: 400 - the prompt is longer than the context length currently available"
+                )
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=ScriptedMessage(content="recovered"), finish_reason="stop")],
+                usage=None,
+            )
+
+    messages: List[Dict[str, Any]] = [
+        {"role": "system", "content": "SYS"},
+        {"role": "user", "content": "USR"},
+    ]
+    for i in range(10):
+        messages.append(
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": f"c_{i}", "type": "function", "function": {"name": "execute_python_code", "arguments": "{}"}}
+                ],
+            }
+        )
+        messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": f"c_{i}",
+                "content": f"R{i}_" + ("Z" * 500),
+            }
+        )
+
+    client = ContextOverflowOnceClient()
+    resp = asyncio.run(
+        _create_completion_with_compaction(
+            client,
+            messages,
+            max_chars=5000,
+            model="gemma4:26b",
+        )
+    )
+    assert client.calls == 2
+    assert client.seen_sizes[1] < client.seen_sizes[0]
+    assert resp.choices[0].message.content == "recovered"

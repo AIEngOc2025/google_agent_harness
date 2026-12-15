@@ -386,6 +386,7 @@ async def run_agent(
     verifier = HardConstraintGateVerifier(config.SCRATCH_DIR)
     packager = DeliverablePackager(config.OUTPUT_DIR, initial_files)
     hooks = build_default_hooks(packager, verifier, config.SCRATCH_DIR)
+    max_context_chars = int(os.environ.get("PLE_MAX_CONTEXT_CHARS", "65000"))
 
     resolved_str = str(work_dir.resolve()) if local_exists else str(work_dir)
     rel_paths = [f["rel_path"] for f in project_index.get("files", [])]
@@ -558,6 +559,134 @@ EXPLORATION_TOOL_NAMES = {
 }
 
 
+def _estimate_messages_chars(messages: List[Dict[str, Any]]) -> int:
+    """
+    @definition : Estime la taille totale en caractères d'un historique de messages OpenAI.
+    @args/params : messages (List[Dict[str, Any]]) - liste des messages de la session.
+    @return : int - nombre approximatif de caractères cumulés.
+    """
+    total = 0
+    for msg in messages:
+        content = msg.get("content")
+        if content is not None:
+            total += len(str(content))
+        t_calls = msg.get("tool_calls")
+        if t_calls:
+            try:
+                total += len(json.dumps(t_calls, ensure_ascii=False))
+            except (TypeError, ValueError):
+                total += len(str(t_calls))
+    return total
+
+
+def _compact_messages(
+    messages: List[Dict[str, Any]],
+    max_chars: int = 65000,
+    keep_recent: int = 12,
+    older_tool_limit: int = 350,
+) -> List[Dict[str, Any]]:
+    """
+    @definition : Compacte de façon déterministe les anciens retours d'outils sans casser les paires tool_calls/tool.
+    @args/params : messages, max_chars, keep_recent, older_tool_limit.
+    @return : List[Dict[str, Any]] - historique borné sous max_chars autant que possible.
+    """
+    if len(messages) <= 2 or _estimate_messages_chars(messages) <= max_chars:
+        return list(messages)
+
+    prefix = list(messages[:2])
+    split_idx = max(2, len(messages) - keep_recent)
+    # Ne jamais couper au milieu d'une séquence assistant(tool_calls) -> tool
+    while split_idx > 2 and messages[split_idx].get("role") == "tool":
+        split_idx -= 1
+
+    older: List[Dict[str, Any]] = []
+    for msg in messages[2:split_idx]:
+        copied = dict(msg)
+        if copied.get("role") == "tool":
+            raw_text = str(copied.get("content") or "")
+            if len(raw_text) > older_tool_limit:
+                head = raw_text[:older_tool_limit]
+                audit_lines = [
+                    line
+                    for line in raw_text.splitlines()
+                    if "[HOOK_AUDIT]" in line and line not in head
+                ]
+                compact_text = f"{head}\n...[compacted older tool output]..."
+                if audit_lines:
+                    compact_text = f"{compact_text}\n" + "\n".join(audit_lines)
+                copied["content"] = compact_text
+        older.append(copied)
+
+    tail = older + list(messages[split_idx:])
+    if _estimate_messages_chars(prefix + tail) <= max_chars:
+        return prefix + tail
+
+    # Passe 2 : supprimer les groupes complets les plus anciens tout en gardant >= 4 messages récents
+    marker_text = (
+        "[CONTEXT_COMPACTED] Anciens échanges outils compactés ; "
+        "consulte .ple_scratch/working_memory.json pour l'état consolidé."
+    )
+    dropped_any = False
+    while tail and len(tail) > 4 and _estimate_messages_chars(prefix + tail) > max_chars:
+        first = tail.pop(0)
+        if first.get("role") == "assistant" and first.get("tool_calls"):
+            while tail and len(tail) > 4 and tail[0].get("role") == "tool":
+                tail.pop(0)
+        # Nettoyer tout message tool orphelin éventuel en tête de queue
+        while tail and len(tail) > 4 and tail[0].get("role") == "tool":
+            tail.pop(0)
+        if str(first.get("content") or "").startswith("[CONTEXT_COMPACTED]"):
+            continue
+        dropped_any = True
+
+    if dropped_any or any(
+        str(m.get("content") or "").startswith("[CONTEXT_COMPACTED]") for m in tail
+    ):
+        # Éviter d'empiler plusieurs marqueurs consécutifs
+        tail = [
+            m
+            for m in tail
+            if not str(m.get("content") or "").startswith("[CONTEXT_COMPACTED]")
+        ]
+        # Garantir qu'aucun tool orphelin ne précède le marqueur
+        while tail and tail[0].get("role") == "tool":
+            tail.pop(0)
+        return prefix + [{"role": "user", "content": marker_text}] + tail
+
+    return prefix + tail
+
+
+async def _create_completion_with_compaction(
+    client: Any,
+    messages: List[Dict[str, Any]],
+    max_chars: int = 65000,
+    **kwargs: Any,
+) -> Any:
+    """
+    @definition : Appelle chat.completions.create après compaction et réessaie 1 fois si la fenêtre déborde.
+    @args/params : client, messages, max_chars, **kwargs.
+    @return : Any - réponse du client OpenAI.
+    """
+    messages[:] = _compact_messages(messages, max_chars=max_chars)
+    try:
+        return await client.chat.completions.create(messages=messages, **kwargs)
+    except Exception as exc:
+        err_low = str(exc).lower()
+        if any(
+            tok in err_low
+            for tok in ("context length", "too long", "maximum context")
+        ):
+            # Compaction agressive de secours sur 400 / dépassement de contexte
+            messages[:] = _compact_messages(
+                messages,
+                max_chars=max(2000, max_chars // 2),
+                keep_recent=6,
+                older_tool_limit=180,
+            )
+            return await client.chat.completions.create(messages=messages, **kwargs)
+        raise
+
+
 def _record_gate_rejection(
     memory: WorkingMemory,
     phase2_calls: int,
@@ -630,6 +759,7 @@ async def run_bi_model_agent(
     verifier = HardConstraintGateVerifier(config.SCRATCH_DIR)
     packager = DeliverablePackager(config.OUTPUT_DIR, initial_files)
     hooks = build_default_hooks(packager, verifier, config.SCRATCH_DIR)
+    max_context_chars = int(os.environ.get("PLE_MAX_CONTEXT_CHARS", "65000"))
 
     all_tools = get_openai_tools_schema()
     phase1_tools = [
@@ -655,9 +785,11 @@ async def run_bi_model_agent(
         if (time.time() - start_time) >= budget_sec:
             raise AgentError("Maximum execution time budget exceeded.")
         phase1_calls += 1
-        resp = await client.chat.completions.create(
+        resp = await _create_completion_with_compaction(
+            client,
+            p1_messages,
+            max_chars=max_context_chars,
             model=exploration_model,
-            messages=p1_messages,
             tools=phase1_tools,
             tool_choice="auto",
             max_tokens=max_output_tokens,
@@ -755,9 +887,11 @@ async def run_bi_model_agent(
         if (time.time() - start_time) >= budget_sec:
             raise AgentError("Maximum execution time budget exceeded.")
         phase2_calls += 1
-        resp = await client.chat.completions.create(
+        resp = await _create_completion_with_compaction(
+            client,
+            p2_messages,
+            max_chars=max_context_chars,
             model=effective_reasoning_model,
-            messages=p2_messages,
             tools=all_tools,
             tool_choice="auto",
             max_tokens=max_output_tokens,
