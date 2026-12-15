@@ -708,3 +708,20 @@ contrôleur et du vérificateur reste donc non démontrée.
   - `DeliverablePackager` durci : `require_formulas=True` dès qu'un template `.xlsx` figure dans `initial_files`, contrôle des onglets `*register*`/`*constraint*` via `_check_xlsx_register_sheets()`, et prise en charge des registres `.json` dans `_check_constraint_register()`.
   - `HarnessHookRegistry` + `build_default_hooks()` : injection immédiate de `[HOOK_AUDIT]` via le hook `post_tool` après écriture/exécution si un livrable présente un défaut, et centralisation de `deliverable_gate` / `safety_gate` dans le hook `pre_finish`.
   - Validation : **`45 passed, 2 skipped`** (`tests/`) et **`13 passed`** (`adk-ple-harness`).
+
+### Compaction déterministe de contexte (`479fe72`) & 2e run GPU `gemma4:26b` (`mv-conveyance-study`, 15 décembre 2026)
+
+- **Problème résolu (`400 context length`)** : après l'ajout des hooks (`777d921`), l'extension de la Phase 2 a saturé la fenêtre `32768` d'Ollama (`openai.BadRequestError`).
+- **Mécanisme implémenté ([`harness.py`](../harness.py))** : `_compact_messages()` + `_create_completion_with_compaction()` (`PLE_MAX_CONTEXT_CHARS=65000`, `keep_recent=12`, conservation des paires `assistant(tool_calls)`/`tool` et des lignes `[HOOK_AUDIT]`, relance unique après compaction agressive sur erreur `context length`). Validation : **`47 passed, 2 skipped`** (`tests/`) et **`13 passed`** (`adk-ple-harness`).
+- **Résultats comparés `gemma4:26b` (`mv-conveyance-study`, 0 \$ quota IA)** :
+
+| Métrique (`metrics.json`) | 1er run GPU (`89e87f8`) | 2e run GPU hooks + compaction (`479fe72`) | Delta |
+|---|---:|---:|---:|
+| `combined_score` | `0.001617` | **`0.003382`** | **`+109 %` (`2,09×`)** |
+| `REWARD` (`reward.txt`) | `0.0340` | **`0.0486`** | **`+43 %`** |
+| `mean_p` | `0.0882` | **`0.1259`** | **`+43 %`** |
+| `register_rows_filed` / `wrong` | `1` / `0` | **`40` / `0`** | **`40×`** |
+| `S10_formulas_live['formulas']` | `False` (`0/5`) | **`True` (`5/5`)** | **`100 %`** |
+
+- **Limites restantes de `gemma4:26b`** : `register_recall_hard: 0.0`, `findings_found: 0/7`, `S06_rollup` (`0.1` vs `9.5`), `S10_formulas_live: propagates=False` (formules présentes mais non propagées).
+- **Prochaine étape** : tester `479fe72` avec `google/gemini-3.8-flash` sur `harness-ab-test` dès renouvellement du quota IA Kaggle.

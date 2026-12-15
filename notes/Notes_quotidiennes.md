@@ -843,3 +843,23 @@ variantes.
     - **Hook `post_tool`** : exécuté immédiatement après `execute_python_code`, `write_workspace_file` ou `write_file`, et annexe `[HOOK_AUDIT]` au retour d'outil uniquement en cas d'anomalie sur les livrables (`.ifc`, `.xlsx`, `.zip`, registres).
     - **Hook `pre_finish`** : centralise `deliverable_gate` et `safety_gate` (`gate_report.json`) avant l'acceptation finale.
 - **Validation après ajout** : **`45 passed, 2 skipped`** (`tests/`) et **`13 passed`** (`adk-ple-harness`).
+
+## Compaction déterministe de contexte (`479fe72`) & 2e run GPU `gemma4:26b` sur `mv-conveyance-study`
+
+- **Diagnostic du run intermédiaire (`777d921`)** : les hooks `post_tool` / `pre_finish` ont maintenu `gemma4:26b` actif au-delà de l'écriture du premier `submission.zip`, mais l'accumulation brute des retours `tool` dans `p2_messages` a dépassé la fenêtre `32768` tokens d'Ollama (`openai.BadRequestError: 400 - the prompt is longer than the context length`).
+- **Compaction déterministe ([`harness.py`](../harness.py), commit `479fe72`)** :
+  - `_compact_messages()` (`PLE_MAX_CONTEXT_CHARS=65000`, `keep_recent=12`, `older_tool_limit=350`) : préserve `messages[0]`, `messages[1]` et les `12` derniers messages sans jamais couper une paire `assistant(tool_calls)` / `tool`, tronque les anciens retours `tool` en conservant les lignes `[HOOK_AUDIT]` et supprime au besoin les groupes les plus anciens avec marqueur `[CONTEXT_COMPACTED]`.
+  - `_create_completion_with_compaction()` : applique la compaction avant chaque appel (Phase 1 et Phase 2) avec une relance unique après compaction agressive si une erreur de longueur de contexte survient malgré tout.
+  - **Tests** : **`47 passed, 2 skipped`** (`tests/`, incluant `tests/test_skill_router.py`) et **`13 passed`** (`adk-ple-harness`).
+- **2e run GPU `gemma4:26b` (`479fe72`, `harness-gpu-gemma4-test`, 0 \$ quota IA)** :
+  - `GRADER_EXIT: 0` (`bash /tests/test.sh` post-run), `valid: 1`, `parse_ok: true`, `parse_errors: []`, `0` erreur `400 context length`.
+  - **Progression vs 1er run GPU (`89e87f8`)** :
+    - `combined_score` : `0.001617` → **`0.003382`** (**`+109 %`**, `2,09×`)
+    - `REWARD` (`reward.txt`) : `0.0340` → **`0.0486`** (**`+43 %`**)
+    - `mean_p` : `0.0882` → **`0.1259`** (**`+43 %`**)
+    - `register_rows_filed` / `wrong` : `1` / `0` → **`40` / `0`** (`40×`)
+    - `S10_formulas_live['formulas']` : `False` (`0/5`) → **`True` (`5/5`)**
+    - Progrès sur les familles physiques : `H01` (`0.0 → 0.4`), `H06` (`0.0 → 0.4`), `H07` (`0.0 → 0.2`), `H08` (`0.0 → 0.333`), `H09` (`0.0 → 0.5`), `H10` (`0.6`), `H11` (`1.0`).
+- **Limites restantes propres à `gemma4:26b` & suite** :
+  - `register_recall_hard: 0.0` et `findings_found: 0/7` (40 lignes déposées sans extraction des clauses exactes), `S06_rollup` (`0.1` vs `9.5`), et `S10_formulas_live: propagates=False`.
+  - **Prochaine étape** : dès renouvellement du quota IA Kaggle, relancer `mv-conveyance-study` avec `google/gemini-3.8-flash` sur `harness-ab-test` (`479fe72`, hooks + compaction) pour combiner le rappel de `gemini-3.8-flash` avec les nouveaux garde-fous et la réduction de coût en tokens.
