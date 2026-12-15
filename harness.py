@@ -765,8 +765,11 @@ async def run_bi_model_agent(
         content = getattr(msg, "content", None)
 
         rec = {"role": "assistant"}
-        if content is not None:
+        if content is not None and str(content).strip():
             rec["content"] = content
+        elif not t_calls:
+            # Conserver un contenu non vide pour les réponses thinking-only
+            rec["content"] = "(thinking)"
         if t_calls:
             rec["tool_calls"] = [
                 tc if isinstance(tc, dict) else (
@@ -800,16 +803,32 @@ async def run_bi_model_agent(
             continue
 
         if not content or not str(content).strip():
-            raise AgentError("Empty final response from reasoning model.")
+            consecutive_gate_rejections = _record_gate_rejection(
+                memory=memory,
+                phase2_calls=phase2_calls,
+                action="empty_response",
+                reason="Empty content / thinking-only response without tool call.",
+                consecutive_rejections=consecutive_gate_rejections,
+                max_rejections=max_gate_rejections,
+                p2_messages=p2_messages,
+                prompt_text=(
+                    "[RÉPONSE VIDE / THINKING] Aucun appel d'outil ni réponse finale détecté. "
+                    "Appelle un outil (execute_python_code ou write_file) pour avancer et produire le livrable."
+                ),
+            )
+            continue
 
         # Vérification locale des livrables et de la porte G = 1 avant acceptation
         if local_exists and config.STRICT_SAFETY_GATE_G:
             audit = packager.validate_deliverables()
             if not audit["all_valid"]:
-                ifc_err_msg = "; ".join(audit.get("ifc_errors", []))
+                combined_errs = audit.get("ifc_errors", []) + audit.get(
+                    "zip_errors", []
+                )
+                err_msg = "; ".join(combined_errs)
                 reason_msg = (
-                    f"Gate IFC rejetée : {ifc_err_msg}"
-                    if ifc_err_msg
+                    f"Gate livrable rejetée : {err_msg}"
+                    if err_msg
                     else "Aucun livrable non vide détecté."
                 )
                 consecutive_gate_rejections = _record_gate_rejection(

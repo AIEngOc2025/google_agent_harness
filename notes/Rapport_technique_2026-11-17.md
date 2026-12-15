@@ -690,3 +690,10 @@ contrôleur et du vérificateur reste donc non démontrée.
 
 - **Goulots restants** : `S10_formulas_live` (`formulas: True, propagates: False`, `cost_usd: null`), `28` clauses `R02`–`R41` absentes du registre, `S11_find_wage_mod` détecté mais non appliqué aux taux horaires, et `H10_short_circuit` / `H02_route_separation` / `H11_tree_protection`.
 - **Quota fin de session** : Daily `$9.53 / $10.00`, Monthly `$98.59 / $100.00`.
+
+### Renforcement *Gates → Skills* post-diagnostic & tolérance *thinking*-only (15 décembre 2026)
+
+- **Gates locales ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py))** : ajout dans `DeliverablePackager` de `_check_xlsx_formulas()` (erreurs Excel & `NaN`/`Inf`), `_check_constraint_register()` (rejet distracteurs et seuil `min_rows=20` sur corpus $\ge 20$ fichiers) et `_audit_zip_deliverable()`.
+- **Tolérance *thinking*-only ([`harness.py`](../harness.py))** : les réponses Phase 2 vides sans `tool_calls` (cas `gemma4:26b`) sont relancées via `_record_gate_rejection` (`max_gate_rejections=3`) au lieu d'avorter au 1er tour.
+- **Skills (`src/skills/` & `adk-ple-harness/app/skills/`)** : mise à jour de `moe_spreadsheet_register_expert` (préservation et propagation des formules `S10`, registre `35–45+` lignes) et `ple_electrical_engineering` (chaîne *Findings → Calculs* pour `S11` et contrôles `H02`/`H07`/`H10`/`H11`).
+- **Tests** : **`42 passed, 2 skipped`** (`tests/test_ifc_synthetic.py`, `tests/test_skill_router.py` étendus) et **`13 passed`** (`adk-ple-harness`).

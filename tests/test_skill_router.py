@@ -309,3 +309,96 @@ def test_moe_experts_load_and_route_by_file_types() -> None:
     assert len(routed["moe_experts"]) == 4
     assert "ORCHESTRATEUR PHASE 2 (ROUTAGE MoE PAR TYPE DE FICHIERS)" in routed["system_prompt"]
     assert "EXPERT MoE ACTIVÉ : moe-spreadsheet-register-expert" in routed["system_prompt"]
+
+
+def test_bi_model_agent_recovers_from_thinking_only_empty_response(
+    tmp_path: Path,
+) -> None:
+    """
+    @definition : vérifie la tolérance aux réponses thinking-only vides avant reprise par outil
+    @args/params : tmp_path (Path) - répertoire temporaire pytest
+    @return : None
+    """
+    (tmp_path / "input.txt").write_text("dummy", encoding="utf-8")
+    session = SyntheticSession(tmp_path, "Electrical study generating result.json.")
+
+    class ThinkingThenToolClient:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(create=self.create)
+            )
+
+        async def create(self, **kwargs: Any) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                msg = ScriptedMessage(content="Phase 1 ok. DISCIPLINE: electrical")
+            elif self.calls == 2:
+                # Réponse thinking-only vide en Phase 2 -> doit déclencher relance
+                msg = ScriptedMessage(content="   ")
+            elif self.calls == 3:
+                msg = ScriptedMessage(
+                    call={
+                        "id": "tc_write",
+                        "type": "function",
+                        "function": {
+                            "name": "write_file",
+                            "arguments": json.dumps(
+                                {
+                                    "path": "result.json",
+                                    "content": json.dumps({"ok": True}),
+                                }
+                            ),
+                        },
+                    },
+                    content=None,
+                )
+            else:
+                msg = ScriptedMessage(content="Terminé après relance.")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=msg, finish_reason="stop")],
+                usage=None,
+            )
+
+    client = ThinkingThenToolClient()
+    result = asyncio.run(
+        run_bi_model_agent(
+            session=session,
+            client=client,
+            max_calls=15,
+            max_gate_rejections=3,
+        )
+    )
+    assert client.calls == 4
+    assert result["phase2_calls"] == 3
+    assert (tmp_path / "result.json").is_file()
+
+    # Vérification de l'arrêt après 3 réponses vides consécutives
+    from harness import AgentError
+
+    class AlwaysEmptyClient:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(create=self.create)
+            )
+
+        async def create(self, **kwargs: Any) -> Any:
+            self.calls += 1
+            text = "Phase 1 ok" if self.calls == 1 else "  "
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=ScriptedMessage(content=text), finish_reason="stop")],
+                usage=None,
+            )
+
+    empty_client = AlwaysEmptyClient()
+    with pytest.raises(AgentError, match="3 consecutive times"):
+        asyncio.run(
+            run_bi_model_agent(
+                session=SyntheticSession(tmp_path, "Electrical study"),
+                client=empty_client,
+                max_calls=15,
+                max_gate_rejections=3,
+            )
+        )
+    assert empty_client.calls == 4

@@ -18,7 +18,12 @@ description: Guide de modélisation électrotechnique, d'optimisation combinatoi
   - Optimisation du coût installé (`scipy.optimize.milp` ou recherche branch-and-bound) : coupler le choix `CU`/`AL`, section AWG/kcmil, nombre de ternes parallèles, EGC, diamètre de conduit/remplissage (`fill_pct`), affectation des fourreaux et contrainte de standardisation (`distinct_large_sizes`).
 - **Tirage mécanique, court-circuit, éclairage & chiffrage** :
   - Tirage HTA : tension cumulée en courbes ($T_{\text{out}} = T_{\text{in}} e^{\mu \theta}$), pression latérale (*sidewall bearing pressure*) et *jam ratio*.
-  - Vérifier le pouvoir de coupure (`kA`) vs court-circuit disponible, l'appel au démarrage sur groupe électrogène (creux de tension %, temps de recouvrement), la photométrie (`.ies` + `.ifc` $\rightarrow$ éclairement et LPD `W/ft²`) et les cascades de coûts chargés (Davis-Bacon, frais indirects, conditionnement par cartons entiers).
+  - **Contrôles physiques obligatoires par circuit (`H02`, `H07`, `H10`, `H11`)** :
+    - `H02` : séparation horizontale et verticale stricte avec les réseaux voisins / terminaux (ex. distance à `W-12`, canalisations d'eau, câbles adjacents).
+    - `H07` : implantation des regards/chambres de tirage (`manhole`) **strictement sur segment de tranchée et hors chaussée/revêtement** (`> 0 ft` de tout `paving` sauf dérogation explicite).
+    - `H10` : vérification thermique de court-circuit câble ($I_{\text{sc,cable}} \ge I_{\text{fault}}$ au nœud, attention aux petits calibres `1/0` ou `4/0` sur défauts élevés).
+    - `H11` : contourner intégralement les zones de protection racinaire des arbres inventoriés (*tree survey*).
+  - **Chaîne *Findings → Calculs* (obligatoire)** : tout *finding* découvert dans les pièces annexes (`S11` modification salariale Davis-Bacon Mod2 sur `GROUNDMAN`/`ELECTRICIAN`, pression latérale `SWBP`, type de sol, profondeur de nappe/assèchement *dewatering*, *pickup*, *ACF*, *tree survey*) doit être **appliqué numériquement** dans les classeurs de coûts et dimensionnements — jamais seulement mentionné dans le texte.
 - **Interconnexion PV / DER (`rubric` + MCP)** :
   - Capacité d'accueil HTA : charge minimale AMI vs somme des productions en service et de la file d'attente active (purgée des dossiers retirés/annulés).
   - Croiser schémas unifilaires, tableaux DC/AC (strings, skids onduleurs, auxiliaires/UPS, télémétrie DNP3/Modbus), permis d'inspection et conformité exacte à la liste d'équipements certifiés (CEL).
@@ -33,6 +38,6 @@ description: Guide de modélisation électrotechnique, d'optimisation combinatoi
 
 ## 4. Checklist déterministe pré-`finish`
 - [ ] Archive `output/submission.zip` à plat (sans sous-dossier) ou `.docx` au chemin exact attendu, non vide et $< 25\text{ Mo}$.
-- [ ] Audit Python indépendant confirmant $100\,\%$ des contraintes dures ($h = 1$ : ampacité, $\Delta V$ propre et cumulée, remplissage conduits, tirage, comptages exacts) et `0` valeur `NaN`/`None`.
-- [ ] Mode Excel vérifié (formules vs valeurs stockées) et cohérence stricte entre `.csv`, `.xlsx`, `.dxf` (`TEXT`/`MTEXT`), `design_basis.md` et `constraint_register.xlsx`.
+- [ ] Audit Python indépendant confirmant $100\,\%$ des contraintes dures ($h = 1$ : ampacité, court-circuit $I_{\text{sc,cable}} \ge I_{\text{fault}}$, séparation `H02`, regards hors chaussée `H07`, protection arbres `H11`, $\Delta V$ propre et cumulée, remplissage conduits, tirage) et application numérique effective de tous les *findings* (`S11` salaires, *SWBP*, nappe, *tree survey*) avec `0` valeur `NaN`/`None`.
+- [ ] `constraint_register.xlsx` complet (`35–45+` clauses actives, `0` document abrogé), mode Excel vérifié (formules propagées jusqu'aux onglets de synthèse sans `#REF!`/`#VALUE!`, `cost_usd` non nul) et cohérence stricte entre `.csv`, `.xlsx`, `.dxf` (`TEXT`/`MTEXT`) et `design_basis.md`.
 - [ ] Pour les tâches `rubric`/MCP : dépôt Nextcloud et tickets OpenProject synchronisés, sujets hors périmètre exclus, et `final_message` complet.

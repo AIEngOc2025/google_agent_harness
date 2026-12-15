@@ -816,3 +816,14 @@ variantes.
   2. **Rappel du `constraint_register` (`16` → `39+` lignes)** : couvrir les `28` clauses `R02`–`R41` manquantes tout en gardant `0` fausse ligne.
   3. **Application des *findings* & contraintes physiques** : appliquer `S11_find_wage_mod` (trouvé mais non reporté sur `GROUNDMAN`/`ELECTRICIAN`), `H10_short_circuit` (`1/0` `7.0 kA < 16.5 kA`), `H02_route_separation` et `H11_tree_protection`.
 - **Quota IA Kaggle** (fin de journée) : Daily `$9.53 / $10.00`, Monthly `$98.59 / $100.00`. Arrêt propre en attente du renouvellement.
+
+## Renforcement *Gates → Skills* (Excel `S10`, `constraint_register`, *Findings* & tolérance *thinking*-only)
+
+- **Gates déterministes ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py)) & tolérance *thinking*-only ([`harness.py`](../harness.py))** :
+  - `DeliverablePackager._check_xlsx_formulas()` : détecte les erreurs Excel (`#REF!`, `#NAME?`, `#VALUE!`, `#DIV/0!`, `#N/A`, `#NUM!`) et valeurs non finies dans les `.xlsx`.
+  - `DeliverablePackager._check_constraint_register()` & `_audit_zip_deliverable()` : audit des `.zip` (`testzip()`, `.xlsx`, registres), rejet des références `CANCELLED`/`SUPERSEDED`/`90_ARCHIVE`, et contrôle d'exhaustivité (`>= 20` lignes actives sur les corpus multi-documents `>= 20` fichiers).
+  - Tolérance *thinking*-only dans `run_bi_model_agent` : une réponse Phase 2 vide (`content` blanc sans `tool_calls`, ex. `gemma4:26b`) passe désormais par `_record_gate_rejection` (jusqu'à `max_gate_rejections=3` relances) avant d'échouer.
+- **Skills mises à jour (`src/skills/` et `adk-ple-harness/app/skills/`)** :
+  - [`moe_spreadsheet_register_expert/SKILL.md`](../src/skills/moe_spreadsheet_register_expert/SKILL.md) : ne modifier que les cellules d'entrée des templates `.xlsx` (préserver formules `Rollup`/`Summary` pour `S10_formulas_live`), recalcul via `soffice` si disponible, objectif `35–45+` clauses actives.
+  - [`ple_electrical_engineering/SKILL.md`](../src/skills/ple_electrical_engineering/SKILL.md) : application numérique obligatoire des *findings* (`S11` salaires Mod2, *SWBP*, nappe, *tree survey*) et contrôles `H02` / `H07` / `H10` / `H11`.
+- **Tests & validation** : **`42 passed, 2 skipped`** (`tests/`) et **`13 passed`** (`adk-ple-harness`).

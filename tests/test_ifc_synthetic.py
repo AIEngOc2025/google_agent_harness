@@ -107,3 +107,54 @@ def test_hard_constraint_gate_verifier_rejects_failed_physics_fields(
     )
     passed = verifier.verify_hard_constraints()
     assert passed["passed"] is True
+
+
+def test_deliverable_packager_audits_zip_xlsx_and_register(tmp_path) -> None:
+    """
+    @definition : Vérifie l'audit des archives zip, erreurs Excel et registres incomplets.
+    @args/params : tmp_path (Path) - répertoire temporaire pytest.
+    @return : None.
+    """
+    import zipfile
+    from src.ple_hybrid_harness import DeliverablePackager
+
+    openpyxl = pytest.importorskip("openpyxl")
+
+    out_dir = tmp_path / "output"
+    out_dir.mkdir(parents=True)
+    xlsx_path = tmp_path / "summary.xlsx"
+    reg_path = tmp_path / "constraint_register.csv"
+
+    # Cas 1 : erreur #REF! dans un classeur et registre < 20 lignes
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["A1"] = "=SUM(B1:B2)"
+    ws["A2"] = "#REF!"
+    wb.save(xlsx_path)
+
+    reg_path.write_text("id,doc,clause\nR01,SPEC_SUPERSEDED,1.1\n", encoding="utf-8")
+    zip_path = out_dir / "submission.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.write(xlsx_path, arcname="summary.xlsx")
+        zf.write(reg_path, arcname="constraint_register.csv")
+
+    initial_files = {f"doc_{i}.pdf" for i in range(22)}
+    packager = DeliverablePackager(tmp_path, initial_files=initial_files)
+    bad = packager.validate_deliverables()
+    assert bad["all_valid"] is False
+    assert any("excel error" in e for e in bad["zip_errors"])
+    assert any("obsolete/distractor" in e for e in bad["zip_errors"])
+    assert any("only 1 active rows" in e for e in bad["zip_errors"])
+
+    # Cas 2 : classeur sain et registre complet (22 clauses actives)
+    ws["A2"] = 42.5
+    wb.save(xlsx_path)
+    rows = ["id,doc,clause"] + [f"R{i:02d},RFP_AMD2,{i}.1" for i in range(1, 23)]
+    reg_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.write(xlsx_path, arcname="summary.xlsx")
+        zf.write(reg_path, arcname="constraint_register.csv")
+
+    good = packager.validate_deliverables()
+    assert good["all_valid"] is True
+    assert good["zip_errors"] == []
