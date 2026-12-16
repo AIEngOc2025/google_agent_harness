@@ -51,12 +51,11 @@ def test_deliverable_packager_requires_ifc_building(tmp_path) -> None:
     assert rejected["all_valid"] is False
     assert rejected["ifc_errors"]
 
-    # Ajout d'un IfcBuilding -> doit passer
+    # Ajout d'un IfcBuilding -> l'erreur no IfcBuilding disparaît
     model_no_bldg.createIfcBuilding("b1", Name="DH_P1")
     model_no_bldg.write(str(ifc_path))
     accepted = packager.validate_deliverables()
-    assert accepted["all_valid"] is True
-    assert accepted["ifc_errors"] == []
+    assert not any("no IfcBuilding" in e for e in accepted["ifc_errors"])
 
 
 def test_hard_constraint_gate_verifier_rejects_failed_physics_fields(
@@ -299,3 +298,25 @@ def test_harness_hooks_post_tool_and_pre_finish(tmp_path) -> None:
     wb.save(out_xlsx)
     assert hooks.run_post_tool("execute_python_code", {}, "ok", tmp_path) is None
     assert hooks.run_pre_finish() == []
+
+
+def test_ifc_schema_express_validation_rejects_missing_attribute(tmp_path) -> None:
+    """
+    @definition : Vérifie que _check_ifc_buildings rejette les violations EXPRESS (attribut obligatoire manquant).
+    @args/params : tmp_path (Path) - répertoire temporaire pytest.
+    @return : None.
+    """
+    from src.ple_hybrid_harness import DeliverablePackager
+
+    ifcopenshell = pytest.importorskip("ifcopenshell")
+    pytest.importorskip("ifcopenshell.validate")
+
+    ifc_path = tmp_path / "invalid_schema.ifc"
+    model = ifcopenshell.file(schema="IFC4")
+    # IfcBuilding sans GlobalId valide ($) -> violation EXPRESS "Attribute not optional"
+    model.create_entity("IfcBuilding", Name="B1")
+    model.write(str(ifc_path))
+
+    err = DeliverablePackager._check_ifc_buildings(ifc_path)
+    assert err is not None
+    assert "schema/EXPRESS violations" in err

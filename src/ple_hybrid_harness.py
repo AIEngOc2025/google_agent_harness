@@ -216,6 +216,27 @@ class DeliverablePackager:
             model = ifcopenshell.open(str(ifc_path))
             if not model.by_type("IfcBuilding"):
                 return f"{ifc_path.name}: no IfcBuilding entities"
+
+            # Validation stricte du schéma EXPRESS (attributs obligatoires, types, relations)
+            try:
+                import ifcopenshell.validate as ifc_validate
+
+                json_logger = ifc_validate.json_logger()
+                ifc_validate.validate(model, json_logger)
+                statements = getattr(json_logger, "statements", []) or []
+                if statements:
+                    first = statements[0]
+                    first_msg = (
+                        first.get("message", str(first))
+                        if isinstance(first, dict)
+                        else str(first)
+                    )
+                    return (
+                        f"{ifc_path.name}: {len(statements)} schema/EXPRESS violations, "
+                        f"first: {first_msg}"
+                    )
+            except ImportError:
+                pass
             return None
         except ImportError:
             # Repli textuel si ifcopenshell n'est pas installé
