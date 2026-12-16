@@ -1,6 +1,7 @@
 """Couches d'infrastructure du harnais hybride PLE (synchronisées avec harness.py)."""
 
 import csv
+import hashlib
 import json
 import math
 import subprocess
@@ -199,6 +200,12 @@ class DeliverablePackager:
     def __init__(self, output_dir: Path, initial_files: Optional[Set[str]] = None):
         self.output_dir = Path(output_dir)
         self.initial_files: Set[str] = set(initial_files) if initial_files else set()
+        self._initial_solution_sha256: Optional[str] = None
+        sol_path = self.output_dir / "output" / "solution.py"
+        if "output/solution.py" in self.initial_files and sol_path.is_file():
+            self._initial_solution_sha256 = hashlib.sha256(
+                sol_path.read_bytes()
+            ).hexdigest()
 
     @staticmethod
     def _check_ifc_buildings(ifc_path: Path) -> Optional[str]:
@@ -620,6 +627,15 @@ class DeliverablePackager:
                 ifc_errors.append(err)
 
         # Audit déterministe des archives .zip, classeurs .xlsx et registres créés
+        if self._initial_solution_sha256 is not None:
+            sol_path = self.output_dir / "output" / "solution.py"
+            if sol_path.is_file():
+                current_sha = hashlib.sha256(sol_path.read_bytes()).hexdigest()
+                if current_sha == self._initial_solution_sha256:
+                    zip_errors.append(
+                        "output/solution.py: submission stub was never replaced"
+                    )
+
         for rel in created_files:
             candidate = self.output_dir / rel
             lower_rel = rel.lower()

@@ -320,3 +320,30 @@ def test_ifc_schema_express_validation_rejects_missing_attribute(tmp_path) -> No
     err = DeliverablePackager._check_ifc_buildings(ifc_path)
     assert err is not None
     assert "schema/EXPRESS violations" in err
+
+
+def test_deliverable_packager_rejects_unchanged_solution_stub(tmp_path) -> None:
+    """
+    @definition : Vérifie que DeliverablePackager rejette un stub output/solution.py non remplacé.
+    @args/params : tmp_path (Path) - répertoire temporaire pytest.
+    @return : None.
+    """
+    from src.ple_hybrid_harness import DeliverablePackager
+
+    out_dir = tmp_path / "output"
+    out_dir.mkdir(parents=True)
+    sol_path = out_dir / "solution.py"
+    sol_path.write_text("# stub\nraise NotImplementedError\n", encoding="utf-8")
+
+    packager = DeliverablePackager(tmp_path, initial_files={"output/solution.py"})
+    # Même si un autre fichier est créé, le stub inchangé doit être rejeté
+    (out_dir / "notes.txt").write_text("created", encoding="utf-8")
+    bad = packager.validate_deliverables()
+    assert bad["all_valid"] is False
+    assert any("submission stub was never replaced" in e for e in bad["zip_errors"])
+
+    # Après réécriture de output/solution.py, la vérification passe
+    sol_path.write_text("print('generated')\n", encoding="utf-8")
+    good = packager.validate_deliverables()
+    assert good["all_valid"] is True
+    assert good["zip_errors"] == []
