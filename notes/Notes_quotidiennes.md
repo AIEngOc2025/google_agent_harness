@@ -877,3 +877,8 @@ variantes.
   - **Durcissement IFC4 (`b301e5c`)** : ajout de `ifcopenshell.validate.validate()` dans `DeliverablePackager._check_ifc_buildings()` ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py), `49 passed, 2 skipped` + `13 passed`).
   - 2e run : la gate `pre_finish` a bien intercepté `128 schema/EXPRESS violations` sur `model.ifc` ainsi que deux `.ifc` temporaires (`test_minimal.ifc`, `test_single.ifc`).
   - Mise à jour de [`moe_bim_ifc_expert/SKILL.md`](../src/skills/moe_bim_ifc_expert/SKILL.md) : privilégier `ifcopenshell.api.run("root.create_entity", ...)` et supprimer tout `.ifc` temporaire avant `finish`.
+  - **Itérations de durcissement (`a682e8f`, `ba709b6`, `821be55`)** :
+    - Ajout d'un indice IFC4 (`geometry.edit_object_placement`, `aggregate.assign_object`) dans `[HOOK_AUDIT]` et activation de `express_rules=True` dans `ifcopenshell.validate.validate()` → passage de `310` → `3` → **`0` violation EXPRESS** (`49 passed, 2 skipped`).
+    - Contrôle SHA-256 de remplacement du stub `output/solution.py` dans `DeliverablePackager` (`50 passed, 2 skipped` + `13 passed`).
+  - **Dernier run GPU `gemma4:26b` (`821be55`)** : `15` appels (`4` Phase 1 + `11` Phase 2), `output/solution.py` (`5738` octets) exécuté (`valid: 1.0`, `0.5 s`), `clash_count: 0`, `violation_rate: 0.0`, `gate_1_no_hard_clash: true`, bloqué uniquement sur `ERR_CONNECTIVITY` (`total_segments: 0` sur `cable_tray`/`busway`/`chw_pipe`).
+  - **Reprise prévue** : tester `harness-gemini38-4specialties` (`google/gemini-3.8-flash`) dès le retour de l'API.
