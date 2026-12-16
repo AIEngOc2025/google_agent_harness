@@ -863,3 +863,17 @@ variantes.
 - **Limites restantes propres à `gemma4:26b` & suite** :
   - `register_recall_hard: 0.0` et `findings_found: 0/7` (40 lignes déposées sans extraction des clauses exactes), `S06_rollup` (`0.1` vs `9.5`), et `S10_formulas_live: propagates=False`.
   - **Prochaine étape** : dès renouvellement du quota IA Kaggle, relancer `mv-conveyance-study` avec `google/gemini-3.8-flash` sur `harness-ab-test` (`479fe72`, hooks + compaction) pour combiner le rappel de `gemini-3.8-flash` avec les nouveaux garde-fous et la réduction de coût en tokens.
+
+---
+
+# Note quotidienne – 16 décembre 2026
+
+## Notebook `harness-gemini38-4specialties`, retry `503` & validation IFC4 EXPRESS (`gemma4:26b`)
+
+- **Notebook Kaggle `harness-gemini38-4specialties`** : créé avec 7 cellules (1 cellule par spécialité, `max_calls=20`, `phase1_max_calls=5`, évaluation post-run `bash /tests/test.sh`), corrigé pour Jupyter (`ThreadPoolExecutor` autour de `asyncio.run`).
+- **Indisponibilité API Gemini (`503 UNAVAILABLE`)** : ajout du retry backoff (`2s`, `5s`, `10s`, jusqu'à 3 tentatives) dans `_create_completion_with_compaction` ([`harness.py`](../harness.py), commit `bc728d0`, `48 passed, 2 skipped` + `13 passed`).
+- **Run GPU `gemma4:26b` sur `data-hall-mep-routing`** (`harness-gpu-gemma4-test`, 0 \$ quota IA) :
+  - 1er run : `output/solution.py` (`valid: 1.0`, `0.3 s`), mais `exec_status: ERR_VALIDATE` (`72 schema/EXPRESS violations, first: Attribute not optional`).
+  - **Durcissement IFC4 (`b301e5c`)** : ajout de `ifcopenshell.validate.validate()` dans `DeliverablePackager._check_ifc_buildings()` ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py), `49 passed, 2 skipped` + `13 passed`).
+  - 2e run : la gate `pre_finish` a bien intercepté `128 schema/EXPRESS violations` sur `model.ifc` ainsi que deux `.ifc` temporaires (`test_minimal.ifc`, `test_single.ifc`).
+  - Mise à jour de [`moe_bim_ifc_expert/SKILL.md`](../src/skills/moe_bim_ifc_expert/SKILL.md) : privilégier `ifcopenshell.api.run("root.create_entity", ...)` et supprimer tout `.ifc` temporaire avant `finish`.
