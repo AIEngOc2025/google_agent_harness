@@ -222,7 +222,10 @@ class DeliverablePackager:
                 import ifcopenshell.validate as ifc_validate
 
                 json_logger = ifc_validate.json_logger()
-                ifc_validate.validate(model, json_logger)
+                try:
+                    ifc_validate.validate(model, json_logger, express_rules=True)
+                except TypeError:
+                    ifc_validate.validate(model, json_logger)
                 statements = getattr(json_logger, "statements", []) or []
                 if statements:
                     first = statements[0]
@@ -748,9 +751,10 @@ def build_default_hooks(
         hint = ""
         if "schema/EXPRESS violations" in joined:
             hint = (
-                " Indice IFC4 : utilise `ifcopenshell.api.run('root.create_entity', ...)` "
-                "et `ifcopenshell.api.run('geometry.edit_object_placement', model, product=elem, matrix=...)` "
-                "au lieu de passer `IfcAxis2Placement3D` à `PlacementRelTo`."
+                " Indice IFC4 : utilise `ifcopenshell.api.run('root.create_entity', ...)`, "
+                "`ifcopenshell.api.run('aggregate.assign_object', ...)` pour la hiérarchie "
+                "`IfcProject -> IfcSite -> IfcBuilding -> IfcBuildingStorey`, "
+                "et `ifcopenshell.api.run('geometry.edit_object_placement', model, product=elem, matrix=...)`."
             )
         return (
             "[HOOK_AUDIT] ⚠️ Problèmes détectés sur les livrables générés : "
