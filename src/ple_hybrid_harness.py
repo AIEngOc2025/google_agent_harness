@@ -744,10 +744,19 @@ def build_default_hooks(
         errs = audit.get("ifc_errors", []) + audit.get("zip_errors", [])
         if not errs:
             return None
+        joined = "; ".join(errs)
+        hint = ""
+        if "schema/EXPRESS violations" in joined:
+            hint = (
+                " Indice IFC4 : utilise `ifcopenshell.api.run('root.create_entity', ...)` "
+                "et `ifcopenshell.api.run('geometry.edit_object_placement', model, product=elem, matrix=...)` "
+                "au lieu de passer `IfcAxis2Placement3D` à `PlacementRelTo`."
+            )
         return (
             "[HOOK_AUDIT] ⚠️ Problèmes détectés sur les livrables générés : "
-            + "; ".join(errs)
+            + joined
             + ". Corrige immédiatement avant de poursuivre."
+            + hint
         )
 
     def _pre_finish_deliverable_hook() -> Optional[Dict[str, str]]:
