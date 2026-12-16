@@ -4,6 +4,7 @@ import os
 import sys
 import json
 import time
+import asyncio
 import base64
 import inspect
 import tempfile
@@ -660,31 +661,42 @@ async def _create_completion_with_compaction(
     client: Any,
     messages: List[Dict[str, Any]],
     max_chars: int = 65000,
+    max_transient_retries: int = 3,
     **kwargs: Any,
 ) -> Any:
     """
-    @definition : Appelle chat.completions.create après compaction et réessaie 1 fois si la fenêtre déborde.
-    @args/params : client, messages, max_chars, **kwargs.
+    @definition : Appelle chat.completions.create avec compaction et retry sur 400 contexte / 503 transitoire.
+    @args/params : client, messages, max_chars, max_transient_retries, **kwargs.
     @return : Any - réponse du client OpenAI.
     """
     messages[:] = _compact_messages(messages, max_chars=max_chars)
-    try:
-        return await client.chat.completions.create(messages=messages, **kwargs)
-    except Exception as exc:
-        err_low = str(exc).lower()
-        if any(
-            tok in err_low
-            for tok in ("context length", "too long", "maximum context")
-        ):
-            # Compaction agressive de secours sur 400 / dépassement de contexte
-            messages[:] = _compact_messages(
-                messages,
-                max_chars=max(2000, max_chars // 2),
-                keep_recent=6,
-                older_tool_limit=180,
-            )
+    backoff_delays = (2.0, 5.0, 10.0)
+    for attempt in range(max_transient_retries + 1):
+        try:
             return await client.chat.completions.create(messages=messages, **kwargs)
-        raise
+        except Exception as exc:
+            err_low = str(exc).lower()
+            if any(
+                tok in err_low
+                for tok in ("context length", "too long", "maximum context")
+            ):
+                # Compaction agressive de secours sur 400 / dépassement de contexte
+                messages[:] = _compact_messages(
+                    messages,
+                    max_chars=max(2000, max_chars // 2),
+                    keep_recent=6,
+                    older_tool_limit=180,
+                )
+                return await client.chat.completions.create(messages=messages, **kwargs)
+            is_transient = any(
+                tok in err_low
+                for tok in ("503", "unavailable", "high demand", "overloaded")
+            )
+            if is_transient and attempt < max_transient_retries:
+                delay = backoff_delays[min(attempt, len(backoff_delays) - 1)]
+                await asyncio.sleep(delay)
+                continue
+            raise
 
 
 def _record_gate_rejection(

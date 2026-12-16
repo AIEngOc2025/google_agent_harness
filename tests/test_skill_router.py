@@ -538,3 +538,43 @@ def test_completion_retries_once_on_context_length_error() -> None:
     assert client.calls == 2
     assert client.seen_sizes[1] < client.seen_sizes[0]
     assert resp.choices[0].message.content == "recovered"
+
+
+def test_completion_retries_on_transient_503_error(monkeypatch: Any) -> None:
+    """
+    @definition : vérifie le retry automatique avec backoff sur erreur transitoire 503 UNAVAILABLE
+    @args/params : monkeypatch - fixture pytest pour court-circuiter asyncio.sleep
+    @return : None
+    """
+    import harness as harness_mod
+    from harness import _create_completion_with_compaction
+
+    sleeps: List[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(harness_mod.asyncio, "sleep", fake_sleep)
+
+    class Transient503Client:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(create=self.create)
+            )
+
+        async def create(self, **kwargs: Any) -> Any:
+            self.calls += 1
+            if self.calls <= 2:
+                raise RuntimeError("Error code: 503 - UNAVAILABLE high demand")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=ScriptedMessage(content="ok_after_503"), finish_reason="stop")],
+                usage=None,
+            )
+
+    client = Transient503Client()
+    messages = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "USR"}]
+    resp = asyncio.run(_create_completion_with_compaction(client, messages, model="gemini-3.8-flash"))
+    assert client.calls == 3
+    assert sleeps == [2.0, 5.0]
+    assert resp.choices[0].message.content == "ok_after_503"
