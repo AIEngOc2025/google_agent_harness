@@ -966,6 +966,13 @@ async def run_bi_model_agent(
             continue
 
         if not content or not str(content).strip():
+            # Compacter l'historique avant relance pour éviter l'épuisement du budget thinking-only
+            p2_messages[:] = _compact_messages(
+                p2_messages,
+                max_chars=max(20000, max_context_chars // 2),
+                keep_recent=8,
+                older_tool_limit=220,
+            )
             consecutive_gate_rejections = _record_gate_rejection(
                 memory=memory,
                 phase2_calls=phase2_calls,
@@ -976,7 +983,8 @@ async def run_bi_model_agent(
                 p2_messages=p2_messages,
                 prompt_text=(
                     "[RÉPONSE VIDE / THINKING] Aucun appel d'outil ni réponse finale détecté. "
-                    "Appelle un outil (execute_python_code ou write_file) pour avancer et produire le livrable."
+                    "Reste bref et appelle immédiatement un outil (execute_python_code ou write_file) "
+                    "pour corriger le livrable en une étape ciblée."
                 ),
             )
             continue

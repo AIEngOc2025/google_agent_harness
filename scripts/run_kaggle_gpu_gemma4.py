@@ -89,7 +89,8 @@ async def run_gpu_pilot() -> None:
     client = AsyncOpenAI(base_url=base_url, api_key=api_key)
     session = KaggleLocalSession(workdir=workdir, instruction=instruction)
 
-    # Routage mono-modèle bi-agent conforme à AGENTS.md
+    # Routage mono-modèle bi-agent conforme à AGENTS.md (budget de sortie large sur GPU local)
+    local_max_output = int(os.environ.get("LOCAL_LLM_MAX_OUTPUT_TOKENS", "16384"))
     summary = await run_bi_model_agent(
         session=session,
         client=client,
@@ -97,7 +98,7 @@ async def run_gpu_pilot() -> None:
         max_calls=150,
         phase1_max_calls=25,
         budget_sec=3000,
-        max_output_tokens=8192,
+        max_output_tokens=local_max_output,
     )
     mem_path = workdir / ".ple_scratch" / "working_memory.json"
     print("WORKDIR:", workdir)
