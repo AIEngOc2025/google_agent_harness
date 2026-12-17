@@ -882,3 +882,20 @@ variantes.
     - Contrôle SHA-256 de remplacement du stub `output/solution.py` dans `DeliverablePackager` (`50 passed, 2 skipped` + `13 passed`).
   - **Dernier run GPU `gemma4:26b` (`821be55`)** : `15` appels (`4` Phase 1 + `11` Phase 2), `output/solution.py` (`5738` octets) exécuté (`valid: 1.0`, `0.5 s`), `clash_count: 0`, `violation_rate: 0.0`, `gate_1_no_hard_clash: true`, bloqué uniquement sur `ERR_CONNECTIVITY` (`total_segments: 0` sur `cable_tray`/`busway`/`chw_pipe`).
   - **Reprise prévue** : tester `harness-gemini38-4specialties` (`google/gemini-3.8-flash`) dès le retour de l'API.
+
+---
+
+# Note quotidienne – 17 décembre 2026
+
+## Durcissement MEP / `solution.py` (`gemma4:26b`) & gestion `429` (`gemini-3.8-flash`)
+
+- **Gabarit IFC4 & contrôle segments MEP (`f34cc98`, `d3c0262`, `0487e77`)** :
+  - Renforcement de [`ple_mechanical_engineering/SKILL.md`](../src/skills/ple_mechanical_engineering/SKILL.md) et [`moe_bim_ifc_expert/SKILL.md`](../src/skills/moe_bim_ifc_expert/SKILL.md) : gabarit minimal `ifcopenshell.api` (`root.create_entity`, `unit.assign_unit`, `aggregate.assign_object`, `pset.add_pset`/`pset.edit_pset`), règle `/tmp/check.ifc` et contrôle `_check_ifc_mep_segments` (`51 passed, 2 skipped` + `13 passed`).
+- **Gestion `429 RESOURCE_EXHAUSTED` (`5ef343d`)** :
+  - Test `harness-gemini38-4specialties` sur `data-hall-mep-routing` : bloqué d'abord par la limite Free Tier 5 RPM puis par le quota journalier 20 req/j (`GEMINI_API_KEY`). Ajout dans `_create_completion_with_compaction` ([`harness.py`](../harness.py)) du parsing automatique de `retry in Xs` (`52 passed, 2 skipped` + `13 passed`).
+- **Exécution isolée à froid de `output/solution.py` (`4e87e23`)** :
+  - Après un `ERR_EXEC` de `gemma4:26b` (`createIfcPropertySet(..., LocalId=None)`), ajout de `_check_solution_script_execution()` dans `DeliverablePackager` ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py)) qui exécute `output/solution.py` dans un répertoire isolé (`sys.argv[1]`) et valide l'IFC généré (`53 passed, 2 skipped` + `13 passed`).
+- **Run GPU `gemma4:26b` post-`4e87e23` & contrôle `Representation` 3D** :
+  - `output/solution.py` s'exécute sans erreur (`valid: 1.0`, `0.6 s`, `0` violation EXPRESS, `clash_count: 0`, `attempts: []`), mais `total_segments: 0` (`ERR_CONNECTIVITY`) car les segments MEP créés n'avaient pas de géométrie `Representation`.
+  - Ajout dans `_check_ifc_mep_segments` de l'exigence d'une `Representation` 3D non nulle sur les segments MEP.
+- **Reprise demain** : lancer `harness-gemini38-4specialties` dès le renouvellement des 20 requêtes quotidiennes.

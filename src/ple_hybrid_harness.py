@@ -268,14 +268,14 @@ class DeliverablePackager:
             import ifcopenshell
 
             model = ifcopenshell.open(str(ifc_path))
+            mep_entities = []
             for cls_name in (
                 "IfcFlowSegment",
                 "IfcCableCarrierSegment",
                 "IfcPipeSegment",
                 "IfcDuctSegment",
             ):
-                if model.by_type(cls_name):
-                    return None
+                mep_entities.extend(model.by_type(cls_name))
             for proxy in model.by_type("IfcBuildingElementProxy"):
                 label = " ".join(
                     str(getattr(proxy, attr, "") or "")
@@ -285,11 +285,21 @@ class DeliverablePackager:
                     tok in label
                     for tok in ("cable_tray", "tray", "busway", "chw", "pipe")
                 ):
-                    return None
-            return (
-                f"{ifc_path.name}: no MEP service segments "
-                "(cable_tray/busway/chw_pipe) found"
-            )
+                    mep_entities.append(proxy)
+            if not mep_entities:
+                return (
+                    f"{ifc_path.name}: no MEP service segments "
+                    "(cable_tray/busway/chw_pipe) found"
+                )
+            if not any(
+                getattr(ent, "Representation", None) is not None
+                for ent in mep_entities
+            ):
+                return (
+                    f"{ifc_path.name}: MEP service segments have no 3D "
+                    "Representation (0 mm length)"
+                )
+            return None
         except Exception:
             return None
 

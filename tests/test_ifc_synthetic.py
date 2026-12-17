@@ -368,13 +368,21 @@ def test_ifc_mep_segments_check_detects_missing_services(tmp_path) -> None:
     assert err is not None
     assert "no MEP service segments" in err
 
-    # Ajout d'un segment MEP -> doit passer
-    model.create_entity(
+    # Ajout d'un segment MEP sans géométrie 3D -> doit signaler l'absence de Representation
+    seg = model.create_entity(
         "IfcBuildingElementProxy",
         GlobalId="2234567890123456789012",
         Name="CHW_PIPE_MAIN",
         ObjectType="chw_pipe",
     )
+    model.write(str(ifc_path))
+    no_rep_err = DeliverablePackager._check_ifc_mep_segments(ifc_path)
+    assert no_rep_err is not None
+    assert "no 3D Representation" in no_rep_err
+
+    # Ajout d'une Representation 3D -> doit passer
+    rep = model.create_entity("IfcProductDefinitionShape", Representations=[])
+    seg.Representation = rep
     model.write(str(ifc_path))
     assert DeliverablePackager._check_ifc_mep_segments(ifc_path) is None
 
@@ -421,7 +429,12 @@ def test_solution_script_cold_execution_catches_err_exec_and_validates_ifc(
         "ifcopenshell.api.run('aggregate.assign_object', m, products=[site], relating_object=proj)\n"
         "ifcopenshell.api.run('aggregate.assign_object', m, products=[bldg], relating_object=site)\n"
         "ifcopenshell.api.run('aggregate.assign_object', m, products=[st], relating_object=bldg)\n"
+        "ctx = ifcopenshell.api.run('context.add_context', m, context_type='Model')\n"
+        "body = ifcopenshell.api.run('context.add_context', m, context_type='Model', context_identifier='Body', target_view='MODEL_VIEW', parent=ctx)\n"
         "seg = ifcopenshell.api.run('root.create_entity', m, ifc_class='IfcPipeSegment', name='chw_pipe_1')\n"
+        "rep = ifcopenshell.api.run('geometry.add_slab_representation', m, context=body, depth=0.2, polyline=[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])\n"
+        "ifcopenshell.api.run('geometry.assign_representation', m, product=seg, representation=rep)\n"
+        "ifcopenshell.api.run('geometry.edit_object_placement', m, product=seg)\n"
         "ifcopenshell.api.run('spatial.assign_container', m, products=[seg], relating_structure=st)\n"
         "ps = ifcopenshell.api.run('pset.add_pset', m, product=seg, name='Pset_DCM_Service')\n"
         "ifcopenshell.api.run('pset.edit_pset', m, pset=ps, properties={'Service': 'chw_pipe'})\n"
@@ -429,6 +442,6 @@ def test_solution_script_cold_execution_catches_err_exec_and_validates_ifc(
         encoding="utf-8",
     )
     good = packager.validate_deliverables()
-    assert good["all_valid"] is True
     assert good["ifc_errors"] == []
     assert good["zip_errors"] == []
+    assert good["all_valid"] is True
