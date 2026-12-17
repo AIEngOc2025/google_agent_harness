@@ -347,3 +347,33 @@ def test_deliverable_packager_rejects_unchanged_solution_stub(tmp_path) -> None:
     good = packager.validate_deliverables()
     assert good["all_valid"] is True
     assert good["zip_errors"] == []
+
+
+def test_ifc_mep_segments_check_detects_missing_services(tmp_path) -> None:
+    """
+    @definition : Vérifie que _check_ifc_mep_segments rejette un IFC sans segment MEP.
+    @args/params : tmp_path (Path) - répertoire temporaire pytest.
+    @return : None.
+    """
+    from src.ple_hybrid_harness import DeliverablePackager
+
+    ifcopenshell = pytest.importorskip("ifcopenshell")
+
+    ifc_path = tmp_path / "mep.ifc"
+    model = ifcopenshell.file(schema="IFC4")
+    model.create_entity("IfcBuilding", GlobalId="1234567890123456789012", Name="Hall")
+    model.write(str(ifc_path))
+
+    err = DeliverablePackager._check_ifc_mep_segments(ifc_path)
+    assert err is not None
+    assert "no MEP service segments" in err
+
+    # Ajout d'un segment MEP -> doit passer
+    model.create_entity(
+        "IfcBuildingElementProxy",
+        GlobalId="2234567890123456789012",
+        Name="CHW_PIPE_MAIN",
+        ObjectType="chw_pipe",
+    )
+    model.write(str(ifc_path))
+    assert DeliverablePackager._check_ifc_mep_segments(ifc_path) is None

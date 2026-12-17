@@ -258,6 +258,42 @@ class DeliverablePackager:
             return f"{ifc_path.name}: invalid IFC ({exc})"
 
     @staticmethod
+    def _check_ifc_mep_segments(ifc_path: Path) -> Optional[str]:
+        """
+        @definition : Vérifie qu'un IFC de routage MEP contient des segments de service non vides.
+        @args/params : ifc_path (Path) - chemin vers le fichier .ifc à inspecter.
+        @return : Optional[str] - message d'erreur si 0 segment MEP détecté, sinon None.
+        """
+        try:
+            import ifcopenshell
+
+            model = ifcopenshell.open(str(ifc_path))
+            for cls_name in (
+                "IfcFlowSegment",
+                "IfcCableCarrierSegment",
+                "IfcPipeSegment",
+                "IfcDuctSegment",
+            ):
+                if model.by_type(cls_name):
+                    return None
+            for proxy in model.by_type("IfcBuildingElementProxy"):
+                label = " ".join(
+                    str(getattr(proxy, attr, "") or "")
+                    for attr in ("Name", "ObjectType", "Tag", "Description")
+                ).lower()
+                if any(
+                    tok in label
+                    for tok in ("cable_tray", "tray", "busway", "chw", "pipe")
+                ):
+                    return None
+            return (
+                f"{ifc_path.name}: no MEP service segments "
+                "(cable_tray/busway/chw_pipe) found"
+            )
+        except Exception:
+            return None
+
+    @staticmethod
     def _check_xlsx_formulas(
         xlsx_path: Path, require_formulas: bool = False
     ) -> List[str]:
@@ -625,6 +661,10 @@ class DeliverablePackager:
             err = self._check_ifc_buildings(ifc_file)
             if err:
                 ifc_errors.append(err)
+            elif self._initial_solution_sha256 is not None:
+                mep_err = self._check_ifc_mep_segments(ifc_file)
+                if mep_err:
+                    ifc_errors.append(mep_err)
 
         # Audit déterministe des archives .zip, classeurs .xlsx et registres créés
         if self._initial_solution_sha256 is not None:
