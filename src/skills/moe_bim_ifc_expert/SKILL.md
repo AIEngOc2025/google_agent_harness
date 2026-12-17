@@ -9,7 +9,20 @@ description: Expert Phase 2 dédié aux livrables et entrées BIM/3D (.ifc, .ply
 1. **Schéma & structure IFC4 (`ifcopenshell`)** :
    - Privilégier `ifcopenshell.api.run("root.create_entity", ...)` (qui renseigne automatiquement `GlobalId`, `OwnerHistory` et les attributs EXPRESS obligatoires) plutôt que `create_entity(...)` nu.
    - Vérifier systématiquement `IfcProject`, `IfcSite`, au moins un `IfcBuilding` valide, les unités du projet (`unit_scale_m = 1.0` ou contrat exact), `IfcExtrudedAreaSolid` propres, et `ifcopenshell.validate.validate(model, json_logger)` (`0` violation EXPRESS).
-   - Rejeter tout fichier squelette ou `model.ifc` dépourvu d'entités `IfcBuilding`, et **supprimer tout `.ifc` temporaire** (`test_*.ifc`) du workspace avant `finish`.
+   - Rejeter tout fichier squelette ou `model.ifc` dépourvu d'entités `IfcBuilding`, et **écrire tout `.ifc` de test uniquement dans `/tmp/check.ifc`** (jamais `test_*.ifc` dans le workspace).
+   - Gabarit minimal valide (`ifcopenshell.api`, 0 violation EXPRESS) :
+     ```python
+     import ifcopenshell, ifcopenshell.api
+     m = ifcopenshell.file(schema="IFC4")
+     proj = ifcopenshell.api.run("root.create_entity", m, ifc_class="IfcProject", name="P")
+     ifcopenshell.api.run("unit.assign_unit", m, length={"is_metric": True, "raw": "MILLIMETRE"})
+     site = ifcopenshell.api.run("root.create_entity", m, ifc_class="IfcSite", name="S")
+     bldg = ifcopenshell.api.run("root.create_entity", m, ifc_class="IfcBuilding", name="B")
+     storey = ifcopenshell.api.run("root.create_entity", m, ifc_class="IfcBuildingStorey", name="L1")
+     ifcopenshell.api.run("aggregate.assign_object", m, products=[site], relating_object=proj)
+     ifcopenshell.api.run("aggregate.assign_object", m, products=[bldg], relating_object=site)
+     ifcopenshell.api.run("aggregate.assign_object", m, products=[storey], relating_object=bldg)
+     ```
 2. **Géométrie & dégagements (`shapely` / `ifcopenshell.geom`)** :
    - Contrôler par script Python l'absence d'intersection entre bâtiments, zones humides (+ tampons), bermes et tracés routiers (`ROAD_CLEARANCE_GATE`).
    - Pour les scripts générateurs (`output/solution.py`), tester l'exécution isolée à froid (`python3 output/solution.py /tmp/check.ifc`) avec les seuls imports autorisés (`ifcopenshell`, `numpy`, stdlib) et vérifier `clash_count == 0` et `100 %` de connectivité.
