@@ -293,6 +293,55 @@ class DeliverablePackager:
         except Exception:
             return None
 
+    def _check_solution_script_execution(self, sol_path: Path) -> List[str]:
+        """
+        @definition : Exécute output/solution.py à froid dans un dossier isolé et valide l'IFC produit.
+        @args/params : sol_path (Path) - chemin vers le script output/solution.py.
+        @return : List[str] - erreurs d'exécution, d'argument sys.argv[1] ou de schéma IFC4.
+        """
+        errors: List[str] = []
+        sol_text = sol_path.read_text(encoding="utf-8", errors="ignore")
+        uses_ifc = "ifcopenshell" in sol_text
+        with tempfile.TemporaryDirectory(prefix="ple_sol_check_") as tmp:
+            tmp_dir = Path(tmp)
+            isolated_sol = tmp_dir / "solution.py"
+            isolated_sol.write_text(sol_text, encoding="utf-8")
+            tmp_ifc = tmp_dir / "check.ifc"
+            try:
+                proc = subprocess.run(
+                    [sys.executable, str(isolated_sol), str(tmp_ifc)],
+                    cwd=str(tmp_dir),
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                return ["output/solution.py: cold execution timed out (>60s)"]
+            except Exception as exc:
+                return [f"output/solution.py: cold execution failed ({exc})"]
+
+            if proc.returncode != 0:
+                tail = (proc.stderr or proc.stdout or "").strip()[-600:]
+                return [
+                    f"output/solution.py: script exited {proc.returncode}: {tail}"
+                ]
+
+            if uses_ifc:
+                if not tmp_ifc.is_file() or tmp_ifc.stat().st_size == 0:
+                    errors.append(
+                        "output/solution.py: did not write output IFC to sys.argv[1]"
+                    )
+                else:
+                    bldg_err = self._check_ifc_buildings(tmp_ifc)
+                    if bldg_err:
+                        errors.append(f"output/solution.py -> {bldg_err}")
+                    else:
+                        mep_err = self._check_ifc_mep_segments(tmp_ifc)
+                        if mep_err:
+                            errors.append(f"output/solution.py -> {mep_err}")
+        return errors
+
     @staticmethod
     def _check_xlsx_formulas(
         xlsx_path: Path, require_formulas: bool = False
@@ -666,7 +715,7 @@ class DeliverablePackager:
                 if mep_err:
                     ifc_errors.append(mep_err)
 
-        # Audit déterministe des archives .zip, classeurs .xlsx et registres créés
+        # Audit déterministe de output/solution.py (remplacement du stub + exécution isolée à froid)
         if self._initial_solution_sha256 is not None:
             sol_path = self.output_dir / "output" / "solution.py"
             if sol_path.is_file():
@@ -674,6 +723,12 @@ class DeliverablePackager:
                 if current_sha == self._initial_solution_sha256:
                     zip_errors.append(
                         "output/solution.py: submission stub was never replaced"
+                    )
+                else:
+                    if "output/solution.py" not in created_files:
+                        created_files.append("output/solution.py")
+                    ifc_errors.extend(
+                        self._check_solution_script_execution(sol_path)
                     )
 
         for rel in created_files:

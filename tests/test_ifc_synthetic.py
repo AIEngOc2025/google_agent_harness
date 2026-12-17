@@ -377,3 +377,58 @@ def test_ifc_mep_segments_check_detects_missing_services(tmp_path) -> None:
     )
     model.write(str(ifc_path))
     assert DeliverablePackager._check_ifc_mep_segments(ifc_path) is None
+
+
+def test_solution_script_cold_execution_catches_err_exec_and_validates_ifc(
+    tmp_path,
+) -> None:
+    """
+    @definition : Vérifie l'exécution isolée à froid de output/solution.py (ERR_EXEC + validation sys.argv[1]).
+    @args/params : tmp_path (Path) - répertoire temporaire pytest.
+    @return : None.
+    """
+    from src.ple_hybrid_harness import DeliverablePackager
+
+    pytest.importorskip("ifcopenshell")
+
+    out_dir = tmp_path / "output"
+    out_dir.mkdir(parents=True)
+    sol_path = out_dir / "solution.py"
+    sol_path.write_text("# initial stub\n", encoding="utf-8")
+    packager = DeliverablePackager(tmp_path, initial_files={"output/solution.py"})
+
+    # Cas 1 : script contenant une erreur runtime (ex. LocalId=None sur createIfcPropertySet)
+    sol_path.write_text(
+        "import sys, ifcopenshell\n"
+        "m = ifcopenshell.file(schema='IFC4')\n"
+        "m.createIfcPropertySet(Name='Pset_DCM_Rack', LocalId=None)\n",
+        encoding="utf-8",
+    )
+    bad = packager.validate_deliverables()
+    assert bad["all_valid"] is False
+    assert any("script exited 1" in e for e in bad["ifc_errors"])
+
+    # Cas 2 : script valide utilisant ifcopenshell.api et écrivant vers sys.argv[1] sans créer d'autre fichier
+    sol_path.write_text(
+        "import sys, ifcopenshell, ifcopenshell.api\n"
+        "out = sys.argv[1]\n"
+        "m = ifcopenshell.file(schema='IFC4')\n"
+        "proj = ifcopenshell.api.run('root.create_entity', m, ifc_class='IfcProject', name='P')\n"
+        "ifcopenshell.api.run('unit.assign_unit', m, length={'is_metric': True, 'raw': 'MILLIMETRE'})\n"
+        "site = ifcopenshell.api.run('root.create_entity', m, ifc_class='IfcSite', name='S')\n"
+        "bldg = ifcopenshell.api.run('root.create_entity', m, ifc_class='IfcBuilding', name='B')\n"
+        "st = ifcopenshell.api.run('root.create_entity', m, ifc_class='IfcBuildingStorey', name='L1')\n"
+        "ifcopenshell.api.run('aggregate.assign_object', m, products=[site], relating_object=proj)\n"
+        "ifcopenshell.api.run('aggregate.assign_object', m, products=[bldg], relating_object=site)\n"
+        "ifcopenshell.api.run('aggregate.assign_object', m, products=[st], relating_object=bldg)\n"
+        "seg = ifcopenshell.api.run('root.create_entity', m, ifc_class='IfcPipeSegment', name='chw_pipe_1')\n"
+        "ifcopenshell.api.run('spatial.assign_container', m, products=[seg], relating_structure=st)\n"
+        "ps = ifcopenshell.api.run('pset.add_pset', m, product=seg, name='Pset_DCM_Service')\n"
+        "ifcopenshell.api.run('pset.edit_pset', m, pset=ps, properties={'Service': 'chw_pipe'})\n"
+        "m.write(out)\n",
+        encoding="utf-8",
+    )
+    good = packager.validate_deliverables()
+    assert good["all_valid"] is True
+    assert good["ifc_errors"] == []
+    assert good["zip_errors"] == []

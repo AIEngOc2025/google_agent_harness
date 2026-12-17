@@ -22,7 +22,9 @@ description: Expert Phase 2 dédié aux livrables et entrées BIM/3D (.ifc, .ply
      ifcopenshell.api.run("aggregate.assign_object", m, products=[site], relating_object=proj)
      ifcopenshell.api.run("aggregate.assign_object", m, products=[bldg], relating_object=site)
      ifcopenshell.api.run("aggregate.assign_object", m, products=[storey], relating_object=bldg)
-     # Propriétés : utiliser pset.add_pset / pset.edit_pset (jamais property.add_pset)
+     # Propriétés : utiliser pset.add_pset + pset.edit_pset (jamais property.add_pset ni createIfcPropertySet)
+     pset = ifcopenshell.api.run("pset.add_pset", m, product=bldg, name="Pset_DCM_Rack")
+     ifcopenshell.api.run("pset.edit_pset", m, pset=pset, properties={"Row": "A"})
      ```
 2. **Géométrie & dégagements (`shapely` / `ifcopenshell.geom`)** :
    - Contrôler par script Python l'absence d'intersection entre bâtiments, zones humides (+ tampons), bermes et tracés routiers (`ROAD_CLEARANCE_GATE`).
