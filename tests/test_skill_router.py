@@ -578,3 +578,43 @@ def test_completion_retries_on_transient_503_error(monkeypatch: Any) -> None:
     assert client.calls == 3
     assert sleeps == [2.0, 5.0]
     assert resp.choices[0].message.content == "ok_after_503"
+
+
+def test_completion_retries_on_429_rate_limit_with_retry_delay(monkeypatch: Any) -> None:
+    """
+    @definition : vérifie le retry automatique sur 429 RESOURCE_EXHAUSTED avec parsing du délai
+    @args/params : monkeypatch - fixture pytest pour court-circuiter asyncio.sleep
+    @return : None
+    """
+    import harness as harness_mod
+    from harness import _create_completion_with_compaction
+
+    sleeps: List[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(harness_mod.asyncio, "sleep", fake_sleep)
+
+    class RateLimitOnceClient:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(create=self.create)
+            )
+
+        async def create(self, **kwargs: Any) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("Error code: 429 - RESOURCE_EXHAUSTED. Please retry in 45.5s.")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=ScriptedMessage(content="ok_after_429"), finish_reason="stop")],
+                usage=None,
+            )
+
+    client = RateLimitOnceClient()
+    messages = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "USR"}]
+    resp = asyncio.run(_create_completion_with_compaction(client, messages, model="gemini-3.8-flash"))
+    assert client.calls == 2
+    assert sleeps == [47.5]
+    assert resp.choices[0].message.content == "ok_after_429"

@@ -1,6 +1,7 @@
 """Orchestrateur principal compatible avec taskbridge.Session (RPC distant) et src/."""
 
 import os
+import re
 import sys
 import json
 import time
@@ -688,12 +689,20 @@ async def _create_completion_with_compaction(
                     older_tool_limit=180,
                 )
                 return await client.chat.completions.create(messages=messages, **kwargs)
+            is_rate_limit = any(
+                tok in err_low
+                for tok in ("429", "resource_exhausted", "rate limit", "ratelimit")
+            )
             is_transient = any(
                 tok in err_low
                 for tok in ("503", "unavailable", "high demand", "overloaded")
             )
-            if is_transient and attempt < max_transient_retries:
-                delay = backoff_delays[min(attempt, len(backoff_delays) - 1)]
+            if (is_rate_limit or is_transient) and attempt < max_transient_retries:
+                if is_rate_limit:
+                    match = re.search(r"retry in (\d+(?:\.\d+)?)s", err_low)
+                    delay = min(90.0, float(match.group(1)) + 2.0) if match else 50.0
+                else:
+                    delay = backoff_delays[min(attempt, len(backoff_delays) - 1)]
                 await asyncio.sleep(delay)
                 continue
             raise
