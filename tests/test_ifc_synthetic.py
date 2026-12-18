@@ -615,3 +615,80 @@ def test_mep_multi_service_connectivity_and_separation_gate(tmp_path: Path) -> N
         ],
     )
     assert DeliverablePackager._check_ifc_mep_segments(valid_mep, require_all_services=True) is None
+
+
+def test_mep_aggregates_all_service_errors_and_reports_gap(tmp_path: Path) -> None:
+    """
+    @definition : Vérifie l'agrégation multi-services, le gap 3D minimal (dx, dy, dz) et la priorité busway.
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    import ifcopenshell
+    import ifcopenshell.api
+    from src.ple_hybrid_harness import DeliverablePackager
+
+    pytest.importorskip("ifcopenshell")
+
+    # 1. Une entité IfcCableCarrierSegment nommée 'busway_main' doit être classée 'busway'
+    m_cls = ifcopenshell.file(schema="IFC4")
+    bus_seg = ifcopenshell.api.run(
+        "root.create_entity", m_cls, ifc_class="IfcCableCarrierSegment", name="busway_main"
+    )
+    assert DeliverablePackager._classify_mep_service(bus_seg) == "busway"
+
+    # 2. Agrégation des erreurs : busway manquant + tray déconnecté en Y + chw déconnecté en Z
+    agg_ifc = tmp_path / "agg_mep.ifc"
+    _build_mep_test_ifc(
+        agg_ifc,
+        [
+            ("IfcCableCarrierSegment", "tray_1", "cable_tray", 5.0, 3.0, 3.6, 10.0, 0.3, 0.1),
+            ("IfcCableCarrierSegment", "tray_2", "cable_tray", 1.0, 5.0, 3.6, 0.3, 4.0, 0.1),
+            ("IfcCableCarrierSegment", "tray_3_far", "cable_tray", 9.0, 9.0, 3.6, 0.3, 2.0, 0.1),
+            ("IfcPipeSegment", "chw_1", "chw_pipe", 5.0, 3.0, 2.6, 10.0, 0.15, 0.15),
+            ("IfcPipeSegment", "chw_2", "chw_pipe", 1.0, 5.0, 2.6, 0.15, 4.0, 0.15),
+            ("IfcPipeSegment", "chw_3_high", "chw_pipe", 9.0, 3.0, 3.25, 0.15, 0.15, 0.15),
+        ],
+    )
+    err = DeliverablePackager._check_ifc_mep_segments(agg_ifc, require_all_services=True)
+    assert err is not None
+    assert "missing MEP service segments for busway" in err
+    assert "service 'cable_tray' has 2 disconnected" in err
+    assert "closest gap=" in err and "dy=" in err
+    assert "service 'chw_pipe' has 2 disconnected" in err
+    assert "dz=500" in err
+
+    # 3. _check_solution_script_execution doit exiger les 3 services dès que tray/busway + chw/pipe figurent dans solution.py
+    sol_dir = tmp_path / "sol_ws"
+    out_dir = sol_dir / "output"
+    out_dir.mkdir(parents=True)
+    sol_path = out_dir / "solution.py"
+    sol_path.write_text("# stub\n", encoding="utf-8")
+    packager = DeliverablePackager(sol_dir, initial_files={"output/solution.py"})
+    sol_path.write_text(
+        "import sys, ifcopenshell, ifcopenshell.api\n"
+        "out = sys.argv[1]\n"
+        "m = ifcopenshell.file(schema='IFC4')\n"
+        "proj = ifcopenshell.api.run('root.create_entity', m, ifc_class='IfcProject', name='P')\n"
+        "ifcopenshell.api.run('unit.assign_unit', m, length={'is_metric': True, 'raw': 'MILLIMETRE'})\n"
+        "site = ifcopenshell.api.run('root.create_entity', m, ifc_class='IfcSite', name='S')\n"
+        "bldg = ifcopenshell.api.run('root.create_entity', m, ifc_class='IfcBuilding', name='B')\n"
+        "st = ifcopenshell.api.run('root.create_entity', m, ifc_class='IfcBuildingStorey', name='L1')\n"
+        "ifcopenshell.api.run('aggregate.assign_object', m, products=[site], relating_object=proj)\n"
+        "ifcopenshell.api.run('aggregate.assign_object', m, products=[bldg], relating_object=site)\n"
+        "ifcopenshell.api.run('aggregate.assign_object', m, products=[st], relating_object=bldg)\n"
+        "ctx = ifcopenshell.api.run('context.add_context', m, context_type='Model')\n"
+        "body = ifcopenshell.api.run('context.add_context', m, context_type='Model', context_identifier='Body', target_view='MODEL_VIEW', parent=ctx)\n"
+        "for cls_name, name, svc, z in [('IfcCableCarrierSegment', 'tray_1', 'cable_tray', 3.5), ('IfcPipeSegment', 'chw_1', 'chw_pipe', 2.6)]:\n"
+        "    s = ifcopenshell.api.run('root.create_entity', m, ifc_class=cls_name, name=name)\n"
+        "    rep = ifcopenshell.api.run('geometry.add_slab_representation', m, context=body, depth=0.1, polyline=[(0.0, 0.0), (1.0, 0.0), (1.0, 0.2), (0.0, 0.2)])\n"
+        "    ifcopenshell.api.run('geometry.assign_representation', m, product=s, representation=rep)\n"
+        "    ifcopenshell.api.run('geometry.edit_object_placement', m, product=s)\n"
+        "    ifcopenshell.api.run('spatial.assign_container', m, products=[s], relating_structure=st)\n"
+        "    ps = ifcopenshell.api.run('pset.add_pset', m, product=s, name='Pset_DCM_Service')\n"
+        "    ifcopenshell.api.run('pset.edit_pset', m, pset=ps, properties={'Service': svc})\n"
+        "m.write(out)\n",
+        encoding="utf-8",
+    )
+    audit = packager.validate_deliverables()
+    assert audit["all_valid"] is False
+    assert any("missing MEP service segments for busway" in e for e in audit["ifc_errors"])

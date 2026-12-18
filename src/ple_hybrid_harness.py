@@ -280,15 +280,16 @@ class DeliverablePackager:
                         label_parts.append(str(getattr(nom_val, "wrappedValue", nom_val)))
         label = " ".join(label_parts).lower()
 
-        if any(tok in label for tok in ("cable_tray", "tray", "telecom")) or (
-            hasattr(entity, "is_a") and entity.is_a("IfcCableCarrierSegment")
-        ):
-            return "cable_tray"
+        # Priorité aux libellés / Pset explicites avant le repli par classe IFC4
         if any(tok in label for tok in ("busway", "power_bus")):
             return "busway"
-        if any(tok in label for tok in ("chw", "pipe", "chilled")) or (
-            hasattr(entity, "is_a") and entity.is_a("IfcPipeSegment")
-        ):
+        if any(tok in label for tok in ("cable_tray", "tray", "telecom")):
+            return "cable_tray"
+        if any(tok in label for tok in ("chw", "chilled", "pipe")):
+            return "chw_pipe"
+        if hasattr(entity, "is_a") and entity.is_a("IfcCableCarrierSegment"):
+            return "cable_tray"
+        if hasattr(entity, "is_a") and entity.is_a("IfcPipeSegment"):
             return "chw_pipe"
         if hasattr(entity, "is_a") and entity.is_a("IfcFlowSegment"):
             if "bus" in label:
@@ -467,6 +468,54 @@ class DeliverablePackager:
         return (math.sqrt(dx * dx + dy * dy + dz * dz), dx, dy, dz)
 
     @staticmethod
+    def _analyze_connected_components_3d(
+        aabbs: List[Tuple[float, float, float, float, float, float]],
+        tol_mm: float = 250.0,
+    ) -> Tuple[int, Optional[Tuple[float, float, float, float]]]:
+        """
+        @definition : Analyse les composantes connexes 3D et le plus petit écart inter-composantes en mm.
+        @args/params : aabbs (List[Tuple]) - AABB en mm ; tol_mm (float) - distance max de jonction (défaut 250 mm).
+        @return : Tuple[int, Optional[Tuple[float, float, float, float]]] - (nb_composantes, (dist, dx, dy, dz) ou None).
+        """
+        n = len(aabbs)
+        if n == 0:
+            return (0, None)
+        comp_id = [-1] * n
+        components = 0
+        for start in range(n):
+            if comp_id[start] != -1:
+                continue
+            cur_comp = components
+            components += 1
+            stack = [start]
+            comp_id[start] = cur_comp
+            while stack:
+                idx = stack.pop()
+                box_i = aabbs[idx]
+                for nxt in range(n):
+                    if comp_id[nxt] != -1:
+                        continue
+                    dist, _, _, _ = DeliverablePackager._aabb_axis_gaps_mm(
+                        box_i, aabbs[nxt]
+                    )
+                    if dist <= tol_mm:
+                        comp_id[nxt] = cur_comp
+                        stack.append(nxt)
+        if components <= 1:
+            return (components, None)
+
+        # Calculer l'écart minimal exact entre deux composantes distinctes
+        best_gap: Optional[Tuple[float, float, float, float]] = None
+        for i in range(n):
+            for j in range(i + 1, n):
+                if comp_id[i] == comp_id[j]:
+                    continue
+                gap = DeliverablePackager._aabb_axis_gaps_mm(aabbs[i], aabbs[j])
+                if best_gap is None or gap[0] < best_gap[0]:
+                    best_gap = gap
+        return (components, best_gap)
+
+    @staticmethod
     def _count_connected_components_3d(
         aabbs: List[Tuple[float, float, float, float, float, float]],
         tol_mm: float = 250.0,
@@ -476,30 +525,9 @@ class DeliverablePackager:
         @args/params : aabbs (List[Tuple]) - AABB en mm ; tol_mm (float) - distance max de jonction (défaut 250 mm).
         @return : int - nombre de composantes connexes.
         """
-        n = len(aabbs)
-        if n == 0:
-            return 0
-        visited = [False] * n
-        components = 0
-        for start in range(n):
-            if visited[start]:
-                continue
-            components += 1
-            stack = [start]
-            visited[start] = True
-            while stack:
-                idx = stack.pop()
-                box_i = aabbs[idx]
-                for nxt in range(n):
-                    if visited[nxt]:
-                        continue
-                    dist, _, _, _ = DeliverablePackager._aabb_axis_gaps_mm(
-                        box_i, aabbs[nxt]
-                    )
-                    if dist <= tol_mm:
-                        visited[nxt] = True
-                        stack.append(nxt)
-        return components
+        return DeliverablePackager._analyze_connected_components_3d(
+            aabbs, tol_mm=tol_mm
+        )[0]
 
     @staticmethod
     def _min_edge_separation_mm(
@@ -620,14 +648,14 @@ class DeliverablePackager:
                     by_service[svc].append(ent)
 
             services_present = {k: v for k, v in by_service.items() if v}
+            mep_issues: List[str] = []
             if require_all_services:
                 missing_svcs = [
                     svc for svc in ("cable_tray", "busway", "chw_pipe") if svc not in services_present
                 ]
                 if missing_svcs:
-                    return (
-                        f"{ifc_path.name}: missing MEP service segments for "
-                        f"{', '.join(missing_svcs)}"
+                    mep_issues.append(
+                        f"missing MEP service segments for {', '.join(missing_svcs)}"
                     )
 
             check_multi = require_all_services or len(services_present) >= 2
@@ -636,8 +664,8 @@ class DeliverablePackager:
                 service_aabbs: Dict[str, List[Tuple[float, float, float, float, float, float]]] = {}
                 for svc, ents in services_present.items():
                     if len(ents) < 3:
-                        return (
-                            f"{ifc_path.name}: service '{svc}' has only {len(ents)} segment(s) "
+                        mep_issues.append(
+                            f"service '{svc}' has only {len(ents)} segment(s) "
                             "(minimum 3 connected trunk/branch segments required)"
                         )
                     boxes = [
@@ -650,13 +678,19 @@ class DeliverablePackager:
                     ]
                     service_aabbs[svc] = boxes
                     if len(boxes) >= 2:
-                        n_comp = DeliverablePackager._count_connected_components_3d(
+                        n_comp, best_gap = DeliverablePackager._analyze_connected_components_3d(
                             boxes, tol_mm=250.0
                         )
                         if n_comp > 1:
-                            return (
-                                f"{ifc_path.name}: service '{svc}' has {n_comp} disconnected "
-                                "network components (must form 1 connected graph with joint gap <= 250 mm)"
+                            gap_suffix = ""
+                            if best_gap is not None:
+                                gap_suffix = (
+                                    f"; closest gap={best_gap[0]:.0f} mm "
+                                    f"(dx={best_gap[1]:.0f}, dy={best_gap[2]:.0f}, dz={best_gap[3]:.0f})"
+                                )
+                            mep_issues.append(
+                                f"service '{svc}' has {n_comp} disconnected "
+                                f"network components (must form 1 connected graph with joint gap <= 250 mm{gap_suffix})"
                             )
 
                 tray_boxes = service_aabbs.get("cable_tray", [])
@@ -666,10 +700,12 @@ class DeliverablePackager:
                         tray_boxes, bus_boxes
                     )
                     if min_sep is not None and min_sep < 299.0:
-                        return (
-                            f"{ifc_path.name}: cable_tray and busway edge-to-edge "
+                        mep_issues.append(
+                            f"cable_tray and busway edge-to-edge "
                             f"separation is {min_sep:.1f} mm (< 300 mm required)"
                         )
+            if mep_issues:
+                return f"{ifc_path.name}: " + "; ".join(mep_issues)
             return None
         except Exception:
             return None
@@ -719,9 +755,9 @@ class DeliverablePackager:
                         errors.append(f"output/solution.py -> {bldg_err}")
                     else:
                         sol_low = sol_text.lower()
-                        multi_service = all(
-                            tok in sol_low for tok in ("tray", "busway", "chw")
-                        )
+                        multi_service = any(
+                            tok in sol_low for tok in ("tray", "busway")
+                        ) and any(tok in sol_low for tok in ("chw", "pipe"))
                         mep_err = self._check_ifc_mep_segments(
                             tmp_ifc, require_all_services=multi_service
                         )
@@ -1288,7 +1324,9 @@ def build_default_hooks(
             "reason": reason_msg,
             "prompt": (
                 f"[BLOCAGE LIVRABLES] {reason_msg} "
-                "Génère des livrables conformes (avec entités IfcBuilding pour un .ifc) avant de conclure."
+                "NE RÉPONDS PAS en texte seul : appelle immédiatement un outil "
+                "(write_file ou execute_python_code) pour corriger et ré-exécuter "
+                "le livrable avant de conclure."
             ),
         }
 

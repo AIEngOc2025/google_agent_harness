@@ -857,3 +857,26 @@ def test_phase1_preloads_png_drawings_on_image_only_workspace(tmp_path: Path) ->
     mem = WorkingMemory(tmp_path)
     mem.load()
     assert mem.data["inspected_files"] == ["input/A-101.png", "input/A-301.png"]
+
+
+def test_deliverable_gate_prompt_requires_tool_call(tmp_path: Path) -> None:
+    """
+    @definition : Vérifie que la gate livrable exige un appel d'outil (pas une réponse texte seule).
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    from src.ple_hybrid_harness import (
+        DeliverablePackager,
+        HardConstraintGateVerifier,
+        build_default_hooks,
+    )
+
+    packager = DeliverablePackager(tmp_path, initial_files=set())
+    verifier = HardConstraintGateVerifier(tmp_path / ".ple_scratch")
+    hooks = build_default_hooks(packager, verifier, tmp_path / ".ple_scratch")
+    blockers = hooks.run_pre_finish()
+    assert len(blockers) == 1
+    assert blockers[0]["action"] == "deliverable_gate"
+    prompt = blockers[0]["prompt"]
+    assert "write_file" in prompt and "execute_python_code" in prompt
+    assert "texte seul" in prompt.lower()

@@ -1292,6 +1292,19 @@ async def run_bi_model_agent(
             blockers = hooks.run_pre_finish()
             if blockers:
                 blocker = blockers[0]
+                prompt_text = blocker["prompt"]
+                if consecutive_gate_rejections >= 1:
+                    # Compacter l'historique et rappeler explicitement d'appeler un outil avant épuisement des rejets
+                    p2_messages[:] = _compact_messages(
+                        p2_messages,
+                        max_chars=max(20000, max_context_chars // 2),
+                        keep_recent=8,
+                        older_tool_limit=220,
+                    )
+                    prompt_text = (
+                        f"{prompt_text} [ACTION OUTIL OBLIGATOIRE] Tu viens de répondre sans appeler d'outil ; "
+                        "appelle write_file ou execute_python_code au prochain tour sinon la session sera arrêtée."
+                    )
                 consecutive_gate_rejections = _record_gate_rejection(
                     memory=memory,
                     phase2_calls=phase2_calls,
@@ -1300,7 +1313,7 @@ async def run_bi_model_agent(
                     consecutive_rejections=consecutive_gate_rejections,
                     max_rejections=max_gate_rejections,
                     p2_messages=p2_messages,
-                    prompt_text=blocker["prompt"],
+                    prompt_text=prompt_text,
                 )
                 continue
 
