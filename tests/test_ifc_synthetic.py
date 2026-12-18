@@ -469,3 +469,9 @@ def test_solution_script_cold_execution_catches_err_exec_and_validates_ifc(
     assert good["ifc_errors"] == []
     assert good["zip_errors"] == []
     assert good["all_valid"] is True
+
+    # Les brouillons test_*.ifc hors output/submission ne doivent pas bloquer un livrable sain
+    (tmp_path / "test_minimal.ifc").write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+    still_good = packager.validate_deliverables()
+    assert still_good["ifc_errors"] == []
+    assert still_good["all_valid"] is True

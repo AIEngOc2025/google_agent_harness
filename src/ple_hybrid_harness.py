@@ -747,11 +747,17 @@ class DeliverablePackager:
                 if rel_str not in self.initial_files and path.stat().st_size > 0:
                     created_files.append(rel_str)
 
-        # Contrôle déterministe des IFC créés ou du livrable submission/model.ifc
+        # Contrôle déterministe des IFC créés (en ignorant les brouillons test_*/debug_*/tmp_* hors output/submission)
         ifc_targets = [
             self.output_dir / rel
             for rel in created_files
             if rel.lower().endswith(".ifc")
+            and (
+                Path(rel).parts[0] in ("output", "submission")
+                or not Path(rel).name.lower().startswith(
+                    ("test_", "debug_", "tmp_", "check_")
+                )
+            )
         ]
         default_ifc = self.output_dir / "submission" / "model.ifc"
         if default_ifc.is_file() and default_ifc not in ifc_targets:
