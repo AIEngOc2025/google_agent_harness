@@ -96,7 +96,8 @@ async def run_gpu_pilot() -> None:
         client=client,
         exploration_model=model_name,
         max_calls=150,
-        phase1_max_calls=25,
+        # Plafond réduit : A-101/A-301 sont déjà préchargées en Phase 1
+        phase1_max_calls=6,
         budget_sec=3000,
         max_output_tokens=local_max_output,
     )
