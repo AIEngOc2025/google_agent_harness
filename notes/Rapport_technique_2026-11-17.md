@@ -725,3 +725,14 @@ contrôleur et du vérificateur reste donc non démontrée.
 
 - **Limites restantes de `gemma4:26b`** : `register_recall_hard: 0.0`, `findings_found: 0/7`, `S06_rollup` (`0.1` vs `9.5`), `S10_formulas_live: propagates=False` (formules présentes mais non propagées).
 - **Prochaine étape** : tester `479fe72` avec `google/gemini-3.8-flash` sur `harness-ab-test` dès renouvellement du quota IA Kaggle.
+
+### Durcissement IFC4 / MEP & stabilisation `gemma4:26b` sur `data-hall-mep-routing` (16–18 décembre 2026)
+
+- **Résilience API & notebooks (`bc728d0`, `5ef343d`)** : création de `harness-gemini38-4specialties` (`max_calls=20` par spécialité) et ajout du retry backoff `503` / `429 RESOURCE_EXHAUSTED` (`retry in Xs`) dans [`harness.py`](../harness.py).
+- **Verrous IFC4 & exécution isolée ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py))**:
+  - `ifcopenshell.validate(..., express_rules=True)`, contrôle SHA-256 du stub `output/solution.py`, exécution isolée à froid `_check_solution_script_execution()`, filtre des brouillons `test_*.ifc`, et détection de `Representation` 3D + erreur d'échelle `1000×` (`mm / 1000.0`) dans `_check_ifc_mep_segments()`.
+- **Skills & routeur ([`src/skill_router.py`](../src/skill_router.py), `moe_bim_ifc_expert`, `ple_mechanical_engineering`)** :
+  - Gabarit `ifcopenshell.api` complet (`root.create_entity`, `unit.assign_unit`, `aggregate.assign_object`, `geometry.add_slab_representation`, `geometry.edit_object_placement`, `pset.add_pset`/`pset.edit_pset`), 3 vérifications géométriques MEP, et ancrage des tâches MEP vers `mechanical` (`54 passed, 2 skipped` + `13 passed`).
+- **Progression mesurée sur `gemma4:26b` (`data-hall-mep-routing`, 0 \$ quota IA)** :
+  - Passage de `ERR_VALIDATE` (`72` → `310` violations EXPRESS) et `ERR_NO_SUBMISSION` → exécution à froid `valid: 1.0`, `routed_length` corrigé de `180 000 000 mm` → `690 000 mm` (`clash_count`: `11 935` → `36`, couverture `100 %` `A–F`), puis `components_per_service: 1/1/1` et `min_tray_busway_separation_mm = 300.0 mm`.
+  - Limite restante propre à `gemma4:26b` : lecture visuelle combinée des 7 planches `.png` pour couvrir simultanément `(200, 3360)` et toutes les rangées `A–F` sans collision.

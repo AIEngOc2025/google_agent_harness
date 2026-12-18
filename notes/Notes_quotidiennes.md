@@ -899,3 +899,22 @@ variantes.
   - `output/solution.py` s'exécute sans erreur (`valid: 1.0`, `0.6 s`, `0` violation EXPRESS, `clash_count: 0`, `attempts: []`), mais `total_segments: 0` (`ERR_CONNECTIVITY`) car les segments MEP créés n'avaient pas de géométrie `Representation`.
   - Ajout dans `_check_ifc_mep_segments` de l'exigence d'une `Representation` 3D non nulle sur les segments MEP.
 - **Reprise demain** : lancer `harness-gemini38-4specialties` dès le renouvellement des 20 requêtes quotidiennes.
+
+---
+
+# Note quotidienne – 18 décembre 2026
+
+## Résolution de l'échelle `1000×` (`mm / 1000.0`), filtre brouillons & routage MEP (`gemma4:26b`)
+
+- **Diagnostic & correctif d'échelle `1000×` (`9cd5409`)** :
+  - `gemma4:26b` avait généré `27` segments MEP valides (`express_rules=True`, `valid: 1.0`, `0.8 s`), mais avec `routed_length = 180 000 000 mm` (`180 km`) et `11 935` clashes, car `ifcopenshell.api.run("geometry.add_slab_representation", ...)` attend des **mètres** lorsque l'unité projet est `MILLIMETRE`.
+  - Ajout de la règle `mm / 1000.0` dans [`moe_bim_ifc_expert/SKILL.md`](../src/skills/moe_bim_ifc_expert/SKILL.md) et d'un détecteur `max_dim > 500 000 mm` dans `_check_ifc_mep_segments` ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py), `53 passed, 2 skipped`).
+  - **Impact immédiat** : `routed_length` ramené de `180 000 000 mm` → **`690 000 mm`**, `clash_count` de `11 935` → **`36` (`-99,7 %`)**, couverture **`100 %` des rangées `A–F` et des `22` `CRAH-*`** (`chw_pipe` à `1` composant connexe).
+- **Vérifications déterministes, filtre `.ifc` & routage (`f24c8d4`, `710fcb6`, `4618e0d`)** :
+  - Ajout des 3 vérifications (jeu bord-à-bord `>= 300 mm`, bande `Z` libre, graphe connexe `components == 1`) dans [`ple_mechanical_engineering/SKILL.md`](../src/skills/ple_mechanical_engineering/SKILL.md).
+  - Exclusion des brouillons `test_*.ifc` / `debug_*.ifc` / `tmp_*.ifc` / `check_*.ifc` hors `output/` et `submission/` dans `DeliverablePackager.validate_deliverables()` (`710fcb6`), et restauration de la Cellule `6` dans `harness-gpu-gemma4-test`.
+  - Correction de [`src/skill_router.py`](../src/skill_router.py) et [`adk-ple-harness/app/skill_router.py`](../adk-ple-harness/app/skill_router.py) (`4618e0d`, `54 passed, 2 skipped` + `13 passed`) : ancrage des mots-clés MEP (`data-hall-mep-routing`, `cable_tray`, `busway`, `chw_pipe`, `crah`) vers `mechanical` pour éviter qu'une mention de `model.ifc` / `IfcSite` ne route vers `civil`.
+- **Runs GPU finaux `gemma4:26b` post-`4618e0d`** :
+  - `ple-mechanical-engineering` bien activée (`19` appels puis `22` appels, `0` rejet, `valid: 1.0`) ; **`components_per_service: 1/1/1`**, **`min_tray_busway_separation_mm = 300.0`** (`power_telecom_separation = 0`), `tray_stack_headroom = 0` sur le dernier run (`cable_tray` et `busway` connectés au point d'entrée).
+  - Limite restante propre à `gemma4:26b` : lecture visuelle des 7 planches `.png` pour placer simultanément le point d'entrée `(200, 3360)` et toutes les branches des 6 rangées `A–F`.
+- **Prochaine étape** : tester `harness-gemini38-4specialties` (`google/gemini-3.8-flash`) sur ce harnais stabilisé (`4618e0d`).
