@@ -766,3 +766,94 @@ def test_inspect_image_and_multimodal_compaction(tmp_path: Path) -> None:
     ]
     assert len(active_urls) == 3
     assert len(placeholders) == 1
+
+
+def test_phase1_preloads_png_drawings_on_image_only_workspace(tmp_path: Path) -> None:
+    """
+    @definition : Vérifie le préchargement automatique de A-101/A-301 en Phase 1 sur un workspace image-only.
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    from PIL import Image
+    from harness import _select_preload_images, run_bi_model_agent
+    from src.working_memory import WorkingMemory
+
+    # 1. Sélection : ignorer si PDF présent, sinon prioriser A-101 puis A-301 et exclure debug/summary
+    assert _select_preload_images(["input/A-101.png", "spec.pdf"]) == []
+    selected = _select_preload_images(
+        [
+            "debug_view.png",
+            "summary_A-101.png.png",
+            "input/E-101.png",
+            "input/A-301.png",
+            "input/A-101.png",
+        ]
+    )
+    assert selected == ["input/A-101.png", "input/A-301.png"]
+
+    # 2. Intégration dans run_bi_model_agent : p1_messages[1] multimodal + WorkingMemory renseignée
+    in_dir = tmp_path / "input"
+    in_dir.mkdir(parents=True)
+    for name, color in (
+        ("A-101.png", (20, 90, 180)),
+        ("A-301.png", (180, 90, 20)),
+        ("E-101.png", (40, 150, 60)),
+    ):
+        Image.new("RGB", (64, 64), color=color).save(in_dir / name)
+
+    class PreloadSpyClient:
+        def __init__(self) -> None:
+            self.recorded_messages: List[List[Dict[str, Any]]] = []
+            self.calls = 0
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> Any:
+            self.recorded_messages.append(json.loads(json.dumps(kwargs["messages"])))
+            idx = self.calls
+            self.calls += 1
+            if idx == 0:
+                msg = ScriptedMessage(content="DISCIPLINE: mechanical\nPlans A-101 et A-301 extraits.")
+            elif idx == 1:
+                msg = ScriptedMessage(
+                    call={
+                        "id": "p2_write",
+                        "type": "function",
+                        "function": {
+                            "name": "write_file",
+                            "arguments": json.dumps(
+                                {
+                                    "path": "result.json",
+                                    "content": json.dumps({"ok": True}),
+                                }
+                            ),
+                        },
+                    },
+                    content=None,
+                )
+            else:
+                msg = ScriptedMessage(content="Terminé.")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=msg, finish_reason="stop")],
+                usage=None,
+            )
+
+    client = PreloadSpyClient()
+    res = asyncio.run(
+        run_bi_model_agent(
+            session=SyntheticSession(tmp_path, "Route MEP in data hall."),
+            client=client,
+            max_calls=20,
+        )
+    )
+    assert res["phase1_calls"] == 1
+    p1_first_call = client.recorded_messages[0]
+    assert [m["role"] for m in p1_first_call] == ["system", "user"]
+    user_parts = p1_first_call[1]["content"]
+    assert isinstance(user_parts, list)
+    img_parts = [p for p in user_parts if isinstance(p, dict) and p.get("type") == "image_url"]
+    assert len(img_parts) == 2
+    assert "input/E-101.png" in str(user_parts[0].get("text", ""))
+
+    mem = WorkingMemory(tmp_path)
+    mem.load()
+    assert mem.data["inspected_files"] == ["input/A-101.png", "input/A-301.png"]

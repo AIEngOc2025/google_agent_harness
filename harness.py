@@ -306,6 +306,51 @@ def _format_image_tool_summary(
     )
 
 
+def _select_preload_images(
+    rel_paths: List[str], max_images: int = 2
+) -> List[str]:
+    """
+    @definition : Sélectionne jusqu'à max_images planches clés à précharger sur un workspace uniquement visuel.
+    @args/params : rel_paths (List[str]) - fichiers du workspace ; max_images (int) - plafond d'images.
+    @return : List[str] - chemins relatifs priorisés (A-101, A-301) ou liste vide si documents texte/DAO présents.
+    """
+    if any(
+        p.lower().endswith((".pdf", ".dxf", ".xlsx", ".xlsm")) for p in rel_paths
+    ):
+        return []
+
+    candidates: List[str] = []
+    for p in sorted(rel_paths):
+        low = p.lower()
+        name_low = Path(p).name.lower()
+        if Path(p).suffix.lower() not in IMAGE_EXTENSIONS:
+            continue
+        if low.startswith(("output/", "submission/")):
+            continue
+        if any(tok in name_low for tok in ("debug", "summary", "preview")):
+            continue
+        candidates.append(p)
+
+    def _priority(rel_path: str) -> tuple:
+        # Prioriser le plan d'implantation (A-101) puis la coupe verticale (A-301)
+        name_low = Path(rel_path).name.lower()
+        if "a-101" in name_low or "a101" in name_low:
+            return (0, rel_path)
+        if "a-301" in name_low or "a301" in name_low:
+            return (1, rel_path)
+        return (2, rel_path)
+
+    candidates.sort(key=_priority)
+    # Précharger dès qu'il y a un jeu multi-planches (>= 2 images) ou un plan architectural clé (A-101)
+    has_key_sheet = any(
+        "a-101" in Path(c).name.lower() or "a101" in Path(c).name.lower()
+        for c in candidates
+    )
+    if len(candidates) < 2 and not has_key_sheet:
+        return []
+    return candidates[:max(0, max_images)]
+
+
 def _build_multimodal_user_message(images: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     @definition : construit un message utilisateur OpenAI contenant texte + blocs image_url base64
@@ -991,6 +1036,49 @@ async def run_bi_model_agent(
         },
         {"role": "user", "content": instruction},
     ]
+
+    # Précharger automatiquement les planches visuelles clés (A-101, A-301) si workspace image-only
+    preload_paths = (
+        _select_preload_images(rel_paths, max_images=2) if local_exists else []
+    )
+    preloaded_imgs: List[Dict[str, Any]] = []
+    preloaded_rels: List[str] = []
+    for rel_img in preload_paths:
+        img_path = work_dir / rel_img
+        if img_path.is_file():
+            img_res = inspect_image(str(img_path), max_side_px=1400)
+            if isinstance(img_res, dict) and img_res.get("__ple_image__") is True:
+                preloaded_imgs.append(img_res)
+                preloaded_rels.append(rel_img)
+                memory.record_file(rel_img)
+    if preloaded_imgs:
+        memory.save()
+        remaining_imgs = [
+            p
+            for p in rel_paths
+            if Path(p).suffix.lower() in IMAGE_EXTENSIONS
+            and p not in preloaded_rels
+            and not any(
+                tok in Path(p).name.lower() for tok in ("debug", "summary", "preview")
+            )
+            and not p.lower().startswith(("output/", "submission/"))
+        ]
+        extra_note = (
+            "\n\n[IMAGES PRÉCHARGÉES PHASE 1] Planches jointes : "
+            + ", ".join(preloaded_rels)
+        )
+        if remaining_imgs:
+            extra_note += (
+                ". Inspecte aussi les planches restantes via inspect_image : "
+                + ", ".join(remaining_imgs)
+            )
+        multimodal_user = _build_multimodal_user_message(preloaded_imgs)
+        parts = list(multimodal_user.get("content", []))
+        p1_messages[1] = {
+            "role": "user",
+            "content": [{"type": "text", "text": f"{instruction}{extra_note}"}]
+            + parts[1:],
+        }
 
     phase1_calls = 0
     exploration_summary = ""

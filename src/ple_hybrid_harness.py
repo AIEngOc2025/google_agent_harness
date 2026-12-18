@@ -9,7 +9,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 EXCEL_ERROR_TOKENS = ("#REF!", "#NAME?", "#VALUE!", "#DIV/0!", "#N/A", "#NUM!")
 OBSOLETE_DOC_TOKENS = ("CANCELLED", "SUPERSEDED", "90_ARCHIVE")
@@ -258,33 +258,301 @@ class DeliverablePackager:
             return f"{ifc_path.name}: invalid IFC ({exc})"
 
     @staticmethod
-    def _check_ifc_mep_segments(ifc_path: Path) -> Optional[str]:
+    def _classify_mep_service(entity: Any) -> Optional[str]:
         """
-        @definition : Vérifie qu'un IFC de routage MEP contient des segments de service non vides.
-        @args/params : ifc_path (Path) - chemin vers le fichier .ifc à inspecter.
-        @return : Optional[str] - message d'erreur si 0 segment MEP détecté, sinon None.
+        @definition : Classe une entité MEP IFC4 dans l'un des 3 services (cable_tray, busway, chw_pipe).
+        @args/params : entity (Any) - instance ifcopenshell d'un segment MEP ou proxy.
+        @return : Optional[str] - 'cable_tray', 'busway', 'chw_pipe' ou None.
+        """
+        label_parts = [
+            str(getattr(entity, attr, "") or "")
+            for attr in ("Name", "ObjectType", "Tag", "Description")
+        ]
+        # Vérifier aussi les propriétés Pset (ex. Service="cable_tray") si présentes
+        for rel in getattr(entity, "IsDefinedBy", ()) or ():
+            prop_def = getattr(rel, "RelatingPropertyDefinition", None)
+            if prop_def is None:
+                continue
+            for prop in getattr(prop_def, "HasProperties", ()) or ():
+                if str(getattr(prop, "Name", "") or "").lower() == "service":
+                    nom_val = getattr(prop, "NominalValue", None)
+                    if nom_val is not None:
+                        label_parts.append(str(getattr(nom_val, "wrappedValue", nom_val)))
+        label = " ".join(label_parts).lower()
+
+        if any(tok in label for tok in ("cable_tray", "tray", "telecom")) or (
+            hasattr(entity, "is_a") and entity.is_a("IfcCableCarrierSegment")
+        ):
+            return "cable_tray"
+        if any(tok in label for tok in ("busway", "power_bus")):
+            return "busway"
+        if any(tok in label for tok in ("chw", "pipe", "chilled")) or (
+            hasattr(entity, "is_a") and entity.is_a("IfcPipeSegment")
+        ):
+            return "chw_pipe"
+        if hasattr(entity, "is_a") and entity.is_a("IfcFlowSegment"):
+            if "bus" in label:
+                return "busway"
+            if "data" in label or "cable" in label:
+                return "cable_tray"
+        return None
+
+    @staticmethod
+    def _transform_point_4x4(mat: Any, pt: Tuple[float, float, float]) -> Tuple[float, float, float]:
+        """
+        @definition : Applique une matrice homogène 4x4 à un point 3D.
+        @args/params : mat (Any) - matrice 4x4 ou None ; pt (Tuple[float, float, float]).
+        @return : Tuple[float, float, float] - point transformé.
+        """
+        if mat is None:
+            return pt
+        x, y, z = pt
+        return (
+            float(mat[0][0]) * x + float(mat[0][1]) * y + float(mat[0][2]) * z + float(mat[0][3]),
+            float(mat[1][0]) * x + float(mat[1][1]) * y + float(mat[1][2]) * z + float(mat[1][3]),
+            float(mat[2][0]) * x + float(mat[2][1]) * y + float(mat[2][2]) * z + float(mat[2][3]),
+        )
+
+    @staticmethod
+    def _extract_entity_aabb_mm(
+        entity: Any, unit_to_mm: float = 1.0
+    ) -> Optional[Tuple[float, float, float, float, float, float]]:
+        """
+        @definition : Calcule la boîte englobante 3D (AABB) en millimètres d'une entité IFC4.
+        @args/params : entity (Any) - entité IFC4 ; unit_to_mm (float) - facteur vers millimètres.
+        @return : Optional[Tuple[float, float, float, float, float, float]] - (xmin, ymin, zmin, xmax, ymax, zmax).
+        """
+        base_mat: Any = None
+        placement = getattr(entity, "ObjectPlacement", None)
+        if placement is not None:
+            try:
+                from ifcopenshell.util.placement import get_local_placement
+
+                base_mat = get_local_placement(placement)
+            except Exception:
+                # Repli minimal : somme récursive des translations RelativePlacement
+                tx, ty, tz = 0.0, 0.0, 0.0
+                cur = placement
+                while cur is not None:
+                    rel_p = getattr(cur, "RelativePlacement", None)
+                    loc = getattr(rel_p, "Location", None) if rel_p else None
+                    coords = getattr(loc, "Coordinates", None) if loc else None
+                    if isinstance(coords, (list, tuple)) and len(coords) >= 2:
+                        tx += float(coords[0])
+                        ty += float(coords[1])
+                        tz += float(coords[2]) if len(coords) > 2 else 0.0
+                    cur = getattr(cur, "PlacementRelTo", None)
+                base_mat = [
+                    [1.0, 0.0, 0.0, tx],
+                    [0.0, 1.0, 0.0, ty],
+                    [0.0, 0.0, 1.0, tz],
+                    [0.0, 0.0, 0.0, 1.0],
+                ]
+
+        rep = getattr(entity, "Representation", None)
+        if rep is None:
+            return None
+
+        world_pts: List[Tuple[float, float, float]] = []
+        # Collecter tous les items (en dépliant les IfcMappedItem si présents)
+        raw_items: List[Any] = []
+        for shape_rep in getattr(rep, "Representations", ()) or ():
+            for item in getattr(shape_rep, "Items", ()) or ():
+                if hasattr(item, "is_a") and item.is_a("IfcMappedItem"):
+                    src = getattr(item, "MappingSource", None)
+                    mapped_rep = getattr(src, "MappedRepresentation", None) if src else None
+                    for sub_it in getattr(mapped_rep, "Items", ()) or ():
+                        raw_items.append(sub_it)
+                else:
+                    raw_items.append(item)
+
+        for item in raw_items:
+            swept = getattr(item, "SweptArea", None)
+            if swept is None:
+                continue
+
+            # Extraire l'emprise 2D locale du profil extrudé
+            xs_2d: List[float] = []
+            ys_2d: List[float] = []
+            if hasattr(swept, "is_a") and swept.is_a("IfcRectangleProfileDef"):
+                xdim = float(getattr(swept, "XDim", 0.0) or 0.0)
+                ydim = float(getattr(swept, "YDim", 0.0) or 0.0)
+                pos2d = getattr(swept, "Position", None)
+                loc2d = getattr(pos2d, "Location", None) if pos2d else None
+                c2d = getattr(loc2d, "Coordinates", (0.0, 0.0)) if loc2d else (0.0, 0.0)
+                cx = float(c2d[0]) if len(c2d) > 0 else 0.0
+                cy = float(c2d[1]) if len(c2d) > 1 else 0.0
+                xs_2d = [cx - xdim / 2.0, cx + xdim / 2.0]
+                ys_2d = [cy - ydim / 2.0, cy + ydim / 2.0]
+            elif hasattr(swept, "is_a") and swept.is_a("IfcCircleProfileDef"):
+                rad = float(getattr(swept, "Radius", 0.0) or 0.0)
+                pos2d = getattr(swept, "Position", None)
+                loc2d = getattr(pos2d, "Location", None) if pos2d else None
+                c2d = getattr(loc2d, "Coordinates", (0.0, 0.0)) if loc2d else (0.0, 0.0)
+                cx = float(c2d[0]) if len(c2d) > 0 else 0.0
+                cy = float(c2d[1]) if len(c2d) > 1 else 0.0
+                xs_2d = [cx - rad, cx + rad]
+                ys_2d = [cy - rad, cy + rad]
+            else:
+                outer = getattr(swept, "OuterCurve", None)
+                pts_obj = getattr(outer, "Points", None) if outer is not None else None
+                coord_list = getattr(pts_obj, "CoordList", pts_obj) if pts_obj is not None else None
+                if isinstance(coord_list, (list, tuple)):
+                    for pt in coord_list:
+                        coords = getattr(pt, "Coordinates", pt)
+                        if isinstance(coords, (list, tuple)) and len(coords) >= 2:
+                            xs_2d.append(float(coords[0]))
+                            ys_2d.append(float(coords[1]))
+
+            if not xs_2d or not ys_2d:
+                continue
+
+            px0, px1 = min(xs_2d), max(xs_2d)
+            py0, py1 = min(ys_2d), max(ys_2d)
+            depth = float(getattr(item, "Depth", 0.0) or 0.0)
+            ext_dir_ent = getattr(item, "ExtrudedDirection", None)
+            ratios = getattr(ext_dir_ent, "DirectionRatios", (0.0, 0.0, 1.0)) if ext_dir_ent else (0.0, 0.0, 1.0)
+            edx = float(ratios[0]) if len(ratios) > 0 else 0.0
+            edy = float(ratios[1]) if len(ratios) > 1 else 0.0
+            edz = float(ratios[2]) if len(ratios) > 2 else 1.0
+            norm = math.sqrt(edx * edx + edy * edy + edz * edz)
+            if norm > 0.0:
+                edx, edy, edz = edx / norm, edy / norm, edz / norm
+
+            # Combiner l'éventuel Position local de l'extrusion avec ObjectPlacement
+            item_mat = base_mat
+            item_pos = getattr(item, "Position", None)
+            if item_pos is not None:
+                try:
+                    from ifcopenshell.util.placement import get_axis2placement
+
+                    pos_mat = get_axis2placement(item_pos)
+                    item_mat = pos_mat if base_mat is None else (base_mat @ pos_mat)
+                except Exception:
+                    pass
+
+            for px in (px0, px1):
+                for py in (py0, py1):
+                    for frac in (0.0, depth):
+                        lx = px + edx * frac
+                        ly = py + edy * frac
+                        lz = edz * frac
+                        wx, wy, wz = DeliverablePackager._transform_point_4x4(
+                            item_mat, (lx, ly, lz)
+                        )
+                        world_pts.append(
+                            (wx * unit_to_mm, wy * unit_to_mm, wz * unit_to_mm)
+                        )
+
+        if not world_pts:
+            return None
+        xs = [p[0] for p in world_pts]
+        ys = [p[1] for p in world_pts]
+        zs = [p[2] for p in world_pts]
+        return (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
+
+    @staticmethod
+    def _aabb_axis_gaps_mm(
+        a: Tuple[float, float, float, float, float, float],
+        b: Tuple[float, float, float, float, float, float],
+    ) -> Tuple[float, float, float, float]:
+        """
+        @definition : Calcule la distance euclidienne 3D et les jeux par axe (dx, dy, dz) entre deux AABB.
+        @args/params : a (Tuple), b (Tuple) - boîtes englobantes (xmin, ymin, zmin, xmax, ymax, zmax) en mm.
+        @return : Tuple[float, float, float, float] - (distance_3d_mm, dx_mm, dy_mm, dz_mm).
+        """
+        dx = max(0.0, a[0] - b[3], b[0] - a[3])
+        dy = max(0.0, a[1] - b[4], b[1] - a[4])
+        dz = max(0.0, a[2] - b[5], b[2] - a[5])
+        return (math.sqrt(dx * dx + dy * dy + dz * dz), dx, dy, dz)
+
+    @staticmethod
+    def _count_connected_components_3d(
+        aabbs: List[Tuple[float, float, float, float, float, float]],
+        tol_mm: float = 250.0,
+    ) -> int:
+        """
+        @definition : Compte les composantes connexes 3D d'une liste de segments MEP (tolérance de jointure).
+        @args/params : aabbs (List[Tuple]) - AABB en mm ; tol_mm (float) - distance max de jonction (défaut 250 mm).
+        @return : int - nombre de composantes connexes.
+        """
+        n = len(aabbs)
+        if n == 0:
+            return 0
+        visited = [False] * n
+        components = 0
+        for start in range(n):
+            if visited[start]:
+                continue
+            components += 1
+            stack = [start]
+            visited[start] = True
+            while stack:
+                idx = stack.pop()
+                box_i = aabbs[idx]
+                for nxt in range(n):
+                    if visited[nxt]:
+                        continue
+                    dist, _, _, _ = DeliverablePackager._aabb_axis_gaps_mm(
+                        box_i, aabbs[nxt]
+                    )
+                    if dist <= tol_mm:
+                        visited[nxt] = True
+                        stack.append(nxt)
+        return components
+
+    @staticmethod
+    def _min_edge_separation_mm(
+        boxes_a: List[Tuple[float, float, float, float, float, float]],
+        boxes_b: List[Tuple[float, float, float, float, float, float]],
+    ) -> Optional[float]:
+        """
+        @definition : Calcule le jeu bord-à-bord minimum (max(dx, dy, dz) entre paires) entre deux services.
+        @args/params : boxes_a (List[Tuple]), boxes_b (List[Tuple]) - AABB en mm.
+        @return : Optional[float] - séparation minimale sur l'axe le plus favorable, ou None si vide.
+        """
+        if not boxes_a or not boxes_b:
+            return None
+        min_sep: Optional[float] = None
+        for box_a in boxes_a:
+            for box_b in boxes_b:
+                _, dx, dy, dz = DeliverablePackager._aabb_axis_gaps_mm(box_a, box_b)
+                pair_sep = max(dx, dy, dz)
+                if min_sep is None or pair_sep < min_sep:
+                    min_sep = pair_sep
+        return min_sep
+
+    @staticmethod
+    def _check_ifc_mep_segments(
+        ifc_path: Path, require_all_services: bool = False
+    ) -> Optional[str]:
+        """
+        @definition : Vérifie qu'un IFC MEP contient des segments valides, connexes par service et séparés >= 300 mm.
+        @args/params : ifc_path (Path) - fichier .ifc ; require_all_services (bool) - exige les 3 services.
+        @return : Optional[str] - message d'erreur bloquant, sinon None.
         """
         try:
             import ifcopenshell
 
             model = ifcopenshell.open(str(ifc_path))
-            mep_entities = []
+            mep_entities: List[Any] = []
+            seen_ids: Set[int] = set()
             for cls_name in (
                 "IfcFlowSegment",
                 "IfcCableCarrierSegment",
                 "IfcPipeSegment",
                 "IfcDuctSegment",
             ):
-                mep_entities.extend(model.by_type(cls_name))
+                for ent in model.by_type(cls_name):
+                    if ent.id() not in seen_ids:
+                        seen_ids.add(ent.id())
+                        mep_entities.append(ent)
             for proxy in model.by_type("IfcBuildingElementProxy"):
-                label = " ".join(
-                    str(getattr(proxy, attr, "") or "")
-                    for attr in ("Name", "ObjectType", "Tag", "Description")
-                ).lower()
-                if any(
-                    tok in label
-                    for tok in ("cable_tray", "tray", "busway", "chw", "pipe")
-                ):
+                if proxy.id() in seen_ids:
+                    continue
+                svc = DeliverablePackager._classify_mep_service(proxy)
+                if svc is not None:
+                    seen_ids.add(proxy.id())
                     mep_entities.append(proxy)
             if not mep_entities:
                 return (
@@ -339,6 +607,69 @@ class DeliverablePackager:
                         f"(max_dim={max_dim:.0f} mm); pass meters (mm/1000.0) to "
                         "geometry.add_slab_representation and geometry.edit_object_placement"
                     )
+
+            # Audit par service : présence, >= 3 segments, graphe connexe et séparation >= 300 mm
+            by_service: Dict[str, List[Any]] = {
+                "cable_tray": [],
+                "busway": [],
+                "chw_pipe": [],
+            }
+            for ent in mep_entities:
+                svc = DeliverablePackager._classify_mep_service(ent)
+                if svc in by_service:
+                    by_service[svc].append(ent)
+
+            services_present = {k: v for k, v in by_service.items() if v}
+            if require_all_services:
+                missing_svcs = [
+                    svc for svc in ("cable_tray", "busway", "chw_pipe") if svc not in services_present
+                ]
+                if missing_svcs:
+                    return (
+                        f"{ifc_path.name}: missing MEP service segments for "
+                        f"{', '.join(missing_svcs)}"
+                    )
+
+            check_multi = require_all_services or len(services_present) >= 2
+            if check_multi:
+                unit_to_mm = 1.0 if uses_mm else 1000.0
+                service_aabbs: Dict[str, List[Tuple[float, float, float, float, float, float]]] = {}
+                for svc, ents in services_present.items():
+                    if len(ents) < 3:
+                        return (
+                            f"{ifc_path.name}: service '{svc}' has only {len(ents)} segment(s) "
+                            "(minimum 3 connected trunk/branch segments required)"
+                        )
+                    boxes = [
+                        b
+                        for b in (
+                            DeliverablePackager._extract_entity_aabb_mm(ent, unit_to_mm)
+                            for ent in ents
+                        )
+                        if b is not None
+                    ]
+                    service_aabbs[svc] = boxes
+                    if len(boxes) >= 2:
+                        n_comp = DeliverablePackager._count_connected_components_3d(
+                            boxes, tol_mm=250.0
+                        )
+                        if n_comp > 1:
+                            return (
+                                f"{ifc_path.name}: service '{svc}' has {n_comp} disconnected "
+                                "network components (must form 1 connected graph with joint gap <= 250 mm)"
+                            )
+
+                tray_boxes = service_aabbs.get("cable_tray", [])
+                bus_boxes = service_aabbs.get("busway", [])
+                if tray_boxes and bus_boxes:
+                    min_sep = DeliverablePackager._min_edge_separation_mm(
+                        tray_boxes, bus_boxes
+                    )
+                    if min_sep is not None and min_sep < 299.0:
+                        return (
+                            f"{ifc_path.name}: cable_tray and busway edge-to-edge "
+                            f"separation is {min_sep:.1f} mm (< 300 mm required)"
+                        )
             return None
         except Exception:
             return None
@@ -387,7 +718,13 @@ class DeliverablePackager:
                     if bldg_err:
                         errors.append(f"output/solution.py -> {bldg_err}")
                     else:
-                        mep_err = self._check_ifc_mep_segments(tmp_ifc)
+                        sol_low = sol_text.lower()
+                        multi_service = all(
+                            tok in sol_low for tok in ("tray", "busway", "chw")
+                        )
+                        mep_err = self._check_ifc_mep_segments(
+                            tmp_ifc, require_all_services=multi_service
+                        )
                         if mep_err:
                             errors.append(f"output/solution.py -> {mep_err}")
         return errors

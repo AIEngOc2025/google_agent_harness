@@ -1,5 +1,8 @@
 """Optional IFC geometry check on a fully synthetic solid."""
 
+from pathlib import Path
+from typing import List
+
 import pytest
 
 ifcopenshell = pytest.importorskip("ifcopenshell")
@@ -475,3 +478,140 @@ def test_solution_script_cold_execution_catches_err_exec_and_validates_ifc(
     still_good = packager.validate_deliverables()
     assert still_good["ifc_errors"] == []
     assert still_good["all_valid"] is True
+
+
+def _build_mep_test_ifc(
+    ifc_path: Path, segments: List[tuple]
+) -> None:
+    """
+    @definition : Construit un IFC4 minimal contenant des segments MEP positionnés (boîtes en mètres).
+    @args/params : ifc_path (Path), segments (List[tuple]) de (ifc_class, name, service, cx_m, cy_m, z_m, lx_m, ly_m, depth_m).
+    @return : None.
+    """
+    import ifcopenshell
+    import ifcopenshell.api
+    import numpy as np
+
+    model = ifcopenshell.file(schema="IFC4")
+    proj = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcProject", name="P")
+    ifcopenshell.api.run("unit.assign_unit", model, length={"is_metric": True, "raw": "MILLIMETRE"})
+    site = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcSite", name="S")
+    bldg = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcBuilding", name="B")
+    storey = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcBuildingStorey", name="L1")
+    ifcopenshell.api.run("aggregate.assign_object", model, products=[site], relating_object=proj)
+    ifcopenshell.api.run("aggregate.assign_object", model, products=[bldg], relating_object=site)
+    ifcopenshell.api.run("aggregate.assign_object", model, products=[storey], relating_object=bldg)
+
+    ctx = ifcopenshell.api.run("context.add_context", model, context_type="Model")
+    body = ifcopenshell.api.run(
+        "context.add_context",
+        model,
+        context_type="Model",
+        context_identifier="Body",
+        target_view="MODEL_VIEW",
+        parent=ctx,
+    )
+
+    for cls_name, seg_name, svc_name, cx_m, cy_m, z_m, lx_m, ly_m, depth_m in segments:
+        ent = ifcopenshell.api.run("root.create_entity", model, ifc_class=cls_name, name=seg_name)
+        hx, hy = lx_m / 2.0, ly_m / 2.0
+        rep = ifcopenshell.api.run(
+            "geometry.add_slab_representation",
+            model,
+            context=body,
+            depth=depth_m,
+            polyline=[(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)],
+        )
+        ifcopenshell.api.run("geometry.assign_representation", model, product=ent, representation=rep)
+        mat = np.eye(4)
+        mat[0, 3], mat[1, 3], mat[2, 3] = cx_m, cy_m, z_m
+        ifcopenshell.api.run("geometry.edit_object_placement", model, product=ent, matrix=mat)
+        ifcopenshell.api.run("spatial.assign_container", model, products=[ent], relating_structure=storey)
+        pset = ifcopenshell.api.run("pset.add_pset", model, product=ent, name="Pset_DCM_Service")
+        ifcopenshell.api.run("pset.edit_pset", model, pset=pset, properties={"Service": svc_name})
+
+    model.write(str(ifc_path))
+
+
+def test_mep_multi_service_connectivity_and_separation_gate(tmp_path: Path) -> None:
+    """
+    @definition : Vérifie l'audit multi-services MEP (>= 3 segments, graphe connexe par service, jeu >= 300 mm).
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    from src.ple_hybrid_harness import DeliverablePackager
+
+    pytest.importorskip("ifcopenshell")
+
+    # 1. Rejeter un service sous-doté (cable_tray avec 1 segment alors que 3 services existent)
+    too_few = tmp_path / "too_few.ifc"
+    _build_mep_test_ifc(
+        too_few,
+        [
+            ("IfcCableCarrierSegment", "tray_1", "cable_tray", 5.0, 3.0, 3.5, 10.0, 0.3, 0.1),
+            ("IfcBuildingElementProxy", "bus_1", "busway", 5.0, 3.0, 3.0, 10.0, 0.2, 0.15),
+            ("IfcBuildingElementProxy", "bus_2", "busway", 1.0, 5.0, 3.0, 0.2, 4.0, 0.15),
+            ("IfcBuildingElementProxy", "bus_3", "busway", 9.0, 5.0, 3.0, 0.2, 4.0, 0.15),
+            ("IfcPipeSegment", "chw_1", "chw_pipe", 5.0, 3.0, 2.6, 10.0, 0.15, 0.15),
+            ("IfcPipeSegment", "chw_2", "chw_pipe", 1.0, 5.0, 2.6, 0.15, 4.0, 0.15),
+            ("IfcPipeSegment", "chw_3", "chw_pipe", 9.0, 5.0, 2.6, 0.15, 4.0, 0.15),
+        ],
+    )
+    err_few = DeliverablePackager._check_ifc_mep_segments(too_few, require_all_services=True)
+    assert err_few is not None and "only 1 segment" in err_few
+
+    # 2. Rejeter un graphe non connexe (bus_3 isolé à +3 m du tronc)
+    disconnected = tmp_path / "disconnected.ifc"
+    _build_mep_test_ifc(
+        disconnected,
+        [
+            ("IfcCableCarrierSegment", "tray_1", "cable_tray", 5.0, 3.0, 3.5, 10.0, 0.3, 0.1),
+            ("IfcCableCarrierSegment", "tray_2", "cable_tray", 1.0, 5.0, 3.5, 0.3, 4.0, 0.1),
+            ("IfcCableCarrierSegment", "tray_3", "cable_tray", 9.0, 5.0, 3.5, 0.3, 4.0, 0.1),
+            ("IfcBuildingElementProxy", "bus_1", "busway", 5.0, 3.0, 3.0, 10.0, 0.2, 0.15),
+            ("IfcBuildingElementProxy", "bus_2", "busway", 1.0, 5.0, 3.0, 0.2, 4.0, 0.15),
+            ("IfcBuildingElementProxy", "bus_3_far", "busway", 9.0, 12.0, 3.0, 0.2, 2.0, 0.15),
+            ("IfcPipeSegment", "chw_1", "chw_pipe", 5.0, 3.0, 2.6, 10.0, 0.15, 0.15),
+            ("IfcPipeSegment", "chw_2", "chw_pipe", 1.0, 5.0, 2.6, 0.15, 4.0, 0.15),
+            ("IfcPipeSegment", "chw_3", "chw_pipe", 9.0, 5.0, 2.6, 0.15, 4.0, 0.15),
+        ],
+    )
+    err_disc = DeliverablePackager._check_ifc_mep_segments(disconnected, require_all_services=True)
+    assert err_disc is not None and "disconnected" in err_disc
+
+    # 3. Rejeter une séparation tray <-> busway < 300 mm (bus Z=3.3..3.45, tray Z=3.5..3.6 => gap 50 mm)
+    close_gap = tmp_path / "close_gap.ifc"
+    _build_mep_test_ifc(
+        close_gap,
+        [
+            ("IfcCableCarrierSegment", "tray_1", "cable_tray", 5.0, 3.0, 3.5, 10.0, 0.3, 0.1),
+            ("IfcCableCarrierSegment", "tray_2", "cable_tray", 1.0, 5.0, 3.5, 0.3, 4.0, 0.1),
+            ("IfcCableCarrierSegment", "tray_3", "cable_tray", 9.0, 5.0, 3.5, 0.3, 4.0, 0.1),
+            ("IfcBuildingElementProxy", "bus_1", "busway", 5.0, 3.0, 3.3, 10.0, 0.2, 0.15),
+            ("IfcBuildingElementProxy", "bus_2", "busway", 1.0, 5.0, 3.3, 0.2, 4.0, 0.15),
+            ("IfcBuildingElementProxy", "bus_3", "busway", 9.0, 5.0, 3.3, 0.2, 4.0, 0.15),
+            ("IfcPipeSegment", "chw_1", "chw_pipe", 5.0, 3.0, 2.6, 10.0, 0.15, 0.15),
+            ("IfcPipeSegment", "chw_2", "chw_pipe", 1.0, 5.0, 2.6, 0.15, 4.0, 0.15),
+            ("IfcPipeSegment", "chw_3", "chw_pipe", 9.0, 5.0, 2.6, 0.15, 4.0, 0.15),
+        ],
+    )
+    err_gap = DeliverablePackager._check_ifc_mep_segments(close_gap, require_all_services=True)
+    assert err_gap is not None and "separation" in err_gap
+
+    # 4. Accepter un réseau 3 services connexe avec jeu bord-à-bord >= 350 mm
+    valid_mep = tmp_path / "valid_mep.ifc"
+    _build_mep_test_ifc(
+        valid_mep,
+        [
+            ("IfcCableCarrierSegment", "tray_1", "cable_tray", 5.0, 3.0, 3.6, 10.0, 0.3, 0.1),
+            ("IfcCableCarrierSegment", "tray_2", "cable_tray", 1.0, 5.0, 3.6, 0.3, 4.0, 0.1),
+            ("IfcCableCarrierSegment", "tray_3", "cable_tray", 9.0, 5.0, 3.6, 0.3, 4.0, 0.1),
+            ("IfcBuildingElementProxy", "bus_1", "busway", 5.0, 3.0, 3.0, 10.0, 0.2, 0.15),
+            ("IfcBuildingElementProxy", "bus_2", "busway", 1.0, 5.0, 3.0, 0.2, 4.0, 0.15),
+            ("IfcBuildingElementProxy", "bus_3", "busway", 9.0, 5.0, 3.0, 0.2, 4.0, 0.15),
+            ("IfcPipeSegment", "chw_1", "chw_pipe", 5.0, 3.0, 2.6, 10.0, 0.15, 0.15),
+            ("IfcPipeSegment", "chw_2", "chw_pipe", 1.0, 5.0, 2.6, 0.15, 4.0, 0.15),
+            ("IfcPipeSegment", "chw_3", "chw_pipe", 9.0, 5.0, 2.6, 0.15, 4.0, 0.15),
+        ],
+    )
+    assert DeliverablePackager._check_ifc_mep_segments(valid_mep, require_all_services=True) is None
