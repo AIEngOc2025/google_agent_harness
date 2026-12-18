@@ -23,12 +23,13 @@ description: Expert Phase 2 dédié aux livrables et entrées BIM/3D (.ifc, .ply
      ifcopenshell.api.run("aggregate.assign_object", m, products=[bldg], relating_object=site)
      ifcopenshell.api.run("aggregate.assign_object", m, products=[storey], relating_object=bldg)
      # Géométrie 3D valide (0 violation EXPRESS) : toujours assigner Context + Representation + Placement
+     # IMPORTANT unités : avec MILLIMETRE, geometry.add_slab_representation et geometry.edit_object_placement attendent des MÈTRES (mm / 1000.0) !
      ctx = ifcopenshell.api.run("context.add_context", m, context_type="Model")
      body = ifcopenshell.api.run("context.add_context", m, context_type="Model", context_identifier="Body", target_view="MODEL_VIEW", parent=ctx)
      seg = ifcopenshell.api.run("root.create_entity", m, ifc_class="IfcPipeSegment", name="CHW_1")
-     rep = ifcopenshell.api.run("geometry.add_slab_representation", m, context=body, depth=0.2, polyline=[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+     rep = ifcopenshell.api.run("geometry.add_slab_representation", m, context=body, depth=0.2, polyline=[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])  # en mètres !
      ifcopenshell.api.run("geometry.assign_representation", m, product=seg, representation=rep)
-     ifcopenshell.api.run("geometry.edit_object_placement", m, product=seg, matrix=mat)
+     ifcopenshell.api.run("geometry.edit_object_placement", m, product=seg, matrix=mat_m)  # translation en mètres !
      ifcopenshell.api.run("spatial.assign_container", m, products=[seg], relating_structure=storey)
      # Propriétés : utiliser pset.add_pset + pset.edit_pset (jamais property.add_pset ni createIfcPropertySet)
      pset = ifcopenshell.api.run("pset.add_pset", m, product=bldg, name="Pset_DCM_Rack")

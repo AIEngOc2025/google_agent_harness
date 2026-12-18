@@ -380,11 +380,35 @@ def test_ifc_mep_segments_check_detects_missing_services(tmp_path) -> None:
     assert no_rep_err is not None
     assert "no 3D Representation" in no_rep_err
 
-    # Ajout d'une Representation 3D -> doit passer
+    # Ajout d'une Representation 3D en mètres -> doit passer
     rep = model.create_entity("IfcProductDefinitionShape", Representations=[])
     seg.Representation = rep
     model.write(str(ifc_path))
     assert DeliverablePackager._check_ifc_mep_segments(ifc_path) is None
+
+    # Cas 1000x : unité MILLIMETRE avec coordonnées brutes passées en mm à add_slab_representation (> 500_000)
+    import ifcopenshell.api
+
+    m_mm = ifcopenshell.file(schema="IFC4")
+    ifcopenshell.api.run("root.create_entity", m_mm, ifc_class="IfcProject", name="P")
+    ifcopenshell.api.run("unit.assign_unit", m_mm, length={"is_metric": True, "raw": "MILLIMETRE"})
+    ctx = ifcopenshell.api.run("context.add_context", m_mm, context_type="Model")
+    body = ifcopenshell.api.run("context.add_context", m_mm, context_type="Model", context_identifier="Body", target_view="MODEL_VIEW", parent=ctx)
+    bad_seg = ifcopenshell.api.run("root.create_entity", m_mm, ifc_class="IfcPipeSegment", name="CHW_HUGE")
+    # Passer 10000 en mode MILLIMETRE génère 10 000 000 mm (10 km)
+    bad_rep = ifcopenshell.api.run(
+        "geometry.add_slab_representation",
+        m_mm,
+        context=body,
+        depth=200.0,
+        polyline=[(0.0, 0.0), (10000.0, 0.0), (10000.0, 300.0), (0.0, 300.0)],
+    )
+    ifcopenshell.api.run("geometry.assign_representation", m_mm, product=bad_seg, representation=bad_rep)
+    huge_path = tmp_path / "mep_huge.ifc"
+    m_mm.write(str(huge_path))
+    huge_err = DeliverablePackager._check_ifc_mep_segments(huge_path)
+    assert huge_err is not None
+    assert "oversized" in huge_err
 
 
 def test_solution_script_cold_execution_catches_err_exec_and_validates_ifc(

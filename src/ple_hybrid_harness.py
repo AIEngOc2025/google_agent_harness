@@ -299,6 +299,46 @@ class DeliverablePackager:
                     f"{ifc_path.name}: MEP service segments have no 3D "
                     "Representation (0 mm length)"
                 )
+
+            # Détecter l'erreur classique 1000x (passer des mm à add_slab_representation en mode MILLIMETRE)
+            uses_mm = any(
+                getattr(u, "UnitType", None) == "LENGTHUNIT"
+                and getattr(u, "Prefix", None) == "MILLI"
+                for u in model.by_type("IfcSIUnit")
+            )
+            if uses_mm:
+                max_dim = 0.0
+                for ent in mep_entities:
+                    rep = getattr(ent, "Representation", None)
+                    if rep is None:
+                        continue
+                    for shape_rep in getattr(rep, "Representations", ()) or ():
+                        for item in getattr(shape_rep, "Items", ()) or ():
+                            depth = getattr(item, "Depth", None)
+                            if isinstance(depth, (int, float)):
+                                max_dim = max(max_dim, abs(float(depth)))
+                            swept = getattr(item, "SweptArea", None)
+                            outer = getattr(swept, "OuterCurve", None) if swept else None
+                            pts_list = (
+                                getattr(outer, "Points", None)
+                                if outer is not None
+                                else None
+                            )
+                            if pts_list is not None:
+                                coord_list = getattr(pts_list, "CoordList", pts_list)
+                                if isinstance(coord_list, (list, tuple)):
+                                    for pt in coord_list:
+                                        coords = getattr(pt, "Coordinates", pt)
+                                        if isinstance(coords, (list, tuple)):
+                                            for val in coords:
+                                                if isinstance(val, (int, float)):
+                                                    max_dim = max(max_dim, abs(float(val)))
+                if max_dim > 500000.0:
+                    return (
+                        f"{ifc_path.name}: MEP segment geometry is oversized "
+                        f"(max_dim={max_dim:.0f} mm); pass meters (mm/1000.0) to "
+                        "geometry.add_slab_representation and geometry.edit_object_placement"
+                    )
             return None
         except Exception:
             return None
