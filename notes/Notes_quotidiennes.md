@@ -917,4 +917,12 @@ variantes.
 - **Runs GPU finaux `gemma4:26b` post-`4618e0d`** :
   - `ple-mechanical-engineering` bien activée (`19` appels puis `22` appels, `0` rejet, `valid: 1.0`) ; **`components_per_service: 1/1/1`**, **`min_tray_busway_separation_mm = 300.0`** (`power_telecom_separation = 0`), `tray_stack_headroom = 0` sur le dernier run (`cable_tray` et `busway` connectés au point d'entrée).
   - Limite restante propre à `gemma4:26b` : lecture visuelle des 7 planches `.png` pour placer simultanément le point d'entrée `(200, 3360)` et toutes les branches des 6 rangées `A–F`.
-- **Prochaine étape** : tester `harness-gemini38-4specialties` (`google/gemini-3.8-flash`) sur ce harnais stabilisé (`4618e0d`).
+- **Support multimodal `inspect_image` + `image_url` (`03da821`, `55 passed, 2 skipped` + `13 passed`)** :
+  - Ajout de `inspect_image(file_path, max_side_px=1600)` dans [`src/tools.py`](../src/tools.py) (redimensionnement exact via `pymupdf.Pixmap` + redirection automatique des images dans `read_workspace_file` / `read_file`).
+  - Injection multimodale `image_url` base64 et compaction `_strip_old_images(..., max_active_images=3)` dans [`harness.py`](../harness.py) ; mise à jour de [`src/prompt.py`](../src/prompt.py) et [`moe_cad_dxf_expert/SKILL.md`](../src/skills/moe_cad_dxf_expert/SKILL.md).
+- **Jalon record `gemma4:26b` post-`03da821` (`21` appels, `valid: 1.0`, `0.9 s`)** :
+  - **`violation_rate` = `0.0`** (`0` violation de code, `min_tray_busway_separation_mm = 350.0 mm`).
+  - **`clash_count` = `1`** (réduit de `11 935` → `156` → `48` → **`1`**), `over_length_pct = 38,3 %`.
+  - **`unserved_rows = {}` & `unreached_consumers = []`** (**`100 %`** des `6` rangées `A–F` et des `22` `CRAH-*` couvertes).
+  - Reste uniquement : `1` clash et la jonction des `5` branches en `1` composant connexe (`inspected_files: []`, `gemma4:26b` n'ayant pas appelé `inspect_image` en Phase 1).
+- **Prochaine étape** : tester `harness-gemini38-4specialties` (`google/gemini-3.8-flash`) sur ce harnais stabilisé (`03da821`).
