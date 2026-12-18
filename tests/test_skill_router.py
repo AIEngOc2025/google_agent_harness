@@ -618,3 +618,20 @@ def test_completion_retries_on_429_rate_limit_with_retry_delay(monkeypatch: Any)
     assert client.calls == 2
     assert sleeps == [47.5]
     assert resp.choices[0].message.content == "ok_after_429"
+
+
+def test_mep_routing_ifc_routes_to_mechanical_despite_civil_ifc_terms() -> None:
+    """
+    @definition : vérifie qu'une tâche MEP IFC route vers mechanical même si model.ifc/IfcSite sont cités
+    @args/params : aucun
+    @return : None
+    """
+    detected = detect_engineering_discipline(
+        instruction=(
+            "Coordinate overhead cable tray, power busway, and chilled water routing "
+            "serving racks and CRAH units with sprinkler clearance; output/solution.py -> model.ifc."
+        ),
+        file_paths=["input/A-101.png", "input/M-101.png", "output/solution.py"],
+        exploration_summary="DISCIPLINE: civil\nIfcSite and model.ifc hierarchy planned.",
+    )
+    assert detected == "mechanical"
