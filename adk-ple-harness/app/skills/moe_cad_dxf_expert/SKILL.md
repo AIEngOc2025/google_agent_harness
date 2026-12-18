@@ -7,8 +7,9 @@ description: Expert Phase 2 dédié aux plans CAO et planches matricielles (.dxf
 
 ## Règles déterministes d'exécution
 1. **Extraction fiable des géométries d'entrée** :
-   - Lire les plans `.dxf` avec `ezdxf` (calques, `LWPOLYLINE`, `LINE`, `INSERT`, `TEXT`/`MTEXT`) et les planches `.png` avec précision sur les grilles et cotes.
-   - Ne jamais supposer une empreinte rectangulaire simple si le `.dxf` / `.ifc` montre des décrochements, trémies ou ouvertures.
+   - Lire les plans `.dxf` avec `ezdxf` (calques, `LWPOLYLINE`, `LINE`, `INSERT`, `TEXT`/`MTEXT`).
+   - **Inspection visuelle obligatoire des `.png`** : appeler `inspect_image` sur chaque planche clé (`A-101` plan masse/rangées, `A-301` coupes verticales `Z`/plénum/sprinklers, `E-101`, `M-101`, `F-101`) afin d'extraire les dimensions réelles, le nombre exact de rangées (`A..F`), les cotes verticales `Z`, les obstacles et les points d'entrée de service au lieu d'inventer des valeurs.
+   - Ne jamais supposer une empreinte rectangulaire simple si le `.dxf` / `.ifc` / `.png` montre des décrochements, trémies ou ouvertures.
 2. **Génération `.dxf` conforme (`ezdxf`)** :
    - Respecter l'origine, les unités (`ft` ou `m`) et les noms exacts de calques prescrits par les gabarits.
    - Utiliser des `LWPOLYLINE` **fermées** pour les zones et des entités `TEXT` / `MTEXT` (jamais de texte vectorisé en segments) placées à l'intérieur des polygones.

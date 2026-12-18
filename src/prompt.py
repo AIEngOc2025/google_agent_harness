@@ -18,6 +18,8 @@ Catalogue des outils disponibles :
 10. extract_pdf_cascade(file_path, start_page, end_page) : Cascade PDF à 2 \
 niveaux (texte + tableaux Markdown via PyMuPDF/pdfplumber, et fallback ciblé \
 Docling/PNG sur 1-3 pages scannées ou corrompues).
+11. inspect_image(file_path, max_side_px) : Charge une image (.png/.jpg/.webp) \
+pour inspection visuelle multimodale (plans, coupes, rendus Niveau 2).
 
 Protocole d'exécution obligatoire :
 - Phase 1 (Inspection) : Cartographier les fichiers, inspecter les classeurs \
@@ -38,10 +40,12 @@ les fichiers distracteurs (old, draft, obsolete, archive, superseded, cancelled)
 2. Lire les instructions principales et extraire les tables, paramètres \
 numériques, contraintes strictes et chemins de livrables attendus via les \
 outils ciblés (inspect_excel_file, read_excel_sheet, inspect_pdf_file, \
-extract_pdf_cascade, read_pdf_pages, search_pdf_text, read_workspace_file).
+extract_pdf_cascade, read_pdf_pages, search_pdf_text, inspect_image, \
+read_workspace_file).
    Privilégier extract_pdf_cascade sur des plages ciblées pour extraire les \
 tableaux PDF en Markdown et basculer automatiquement au Niveau 2 sur les \
-pages scannées.
+pages scannées ; utiliser inspect_image sur les planches .png/.jpg et les \
+rendus Niveau 2 pour relever les cotes, grilles et entrées de service.
 3. Identifier explicitement la discipline en début de synthèse sous la forme \
 `DISCIPLINE: <civil|electrical|mechanical|structural>` et produire une \
 synthèse structurée et concise (contraintes, valeurs limites, unités, chemins \

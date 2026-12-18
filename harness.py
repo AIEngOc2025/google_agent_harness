@@ -34,6 +34,8 @@ from src.tools import (
     read_pdf_pages,
     search_pdf_text,
     extract_pdf_cascade,
+    inspect_image,
+    IMAGE_EXTENSIONS,
 )
 from src.ple_hybrid_harness import (
     PLEHarnessConfig,
@@ -59,6 +61,7 @@ TOOL_FUNCTIONS: Dict[str, Callable[..., Any]] = {
     "read_pdf_pages": read_pdf_pages,
     "search_pdf_text": search_pdf_text,
     "extract_pdf_cascade": extract_pdf_cascade,
+    "inspect_image": inspect_image,
 }
 
 
@@ -256,6 +259,27 @@ def get_openai_tools_schema() -> List[Dict[str, Any]]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "inspect_image",
+                "description": (
+                    "Charge une image (.png, .jpg, .webp) pour inspection visuelle "
+                    "multimodale directe (plans, grilles, coupes Z, rendus PDF)."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "file_path": {"type": "string", "description": "Chemin du fichier image"},
+                        "max_side_px": {
+                            "type": "integer",
+                            "description": "Côté maximal en pixels après redimensionnement (défaut: 1600)",
+                        },
+                    },
+                    "required": ["file_path"],
+                },
+            },
+        },
     ]
 
 
@@ -264,11 +288,66 @@ def _resolve_path(raw_path: str, work_dir: Path) -> Path:
     return p if p.is_absolute() else (work_dir / p)
 
 
+def _format_image_tool_summary(
+    img_payload: Dict[str, Any],
+    image_sink: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """
+    @definition : enregistre une image dans image_sink et retourne un résumé texte court pour le rôle tool
+    @args/params : img_payload (Dict[str, Any]), image_sink (Optional[List[Dict[str, Any]]])
+    @return : str résumé lisible sans chaîne base64
+    """
+    if image_sink is not None:
+        image_sink.append(img_payload)
+    return (
+        f"Image chargée pour inspection visuelle : {img_payload['file_name']} "
+        f"({img_payload['orig_width']}x{img_payload['orig_height']} px, "
+        f"transmis en {img_payload['width']}x{img_payload['height']} px)."
+    )
+
+
+def _build_multimodal_user_message(images: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    @definition : construit un message utilisateur OpenAI contenant texte + blocs image_url base64
+    @args/params : images (List[Dict[str, Any]]) liste de payloads __ple_image__
+    @return : Dict[str, Any] message OpenAI multimodal prêt pour chat.completions
+    """
+    parts: List[Dict[str, Any]] = [
+        {
+            "type": "text",
+            "text": (
+                "Inspection visuelle des planches/images demandées "
+                "(extrais avec précision dimensions, grilles, étiquettes, cotes Z et points d'entrée) :"
+            ),
+        }
+    ]
+    for img in images:
+        parts.append(
+            {
+                "type": "text",
+                "text": (
+                    f"[{img['file_name']} — "
+                    f"{img['orig_width']}x{img['orig_height']} px]"
+                ),
+            }
+        )
+        parts.append(
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": f"data:{img['mime_type']};base64,{img['base64_png']}"
+                },
+            }
+        )
+    return {"role": "user", "content": parts}
+
+
 async def run_tool(
     session: Any,
     name: str,
     raw_arguments: str,
     work_dir: Optional[Path] = None,
+    image_sink: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
     """
     Exécute un outil (natif taskbridge ou src/tools.py) et retourne toujours une chaîne,
@@ -289,6 +368,38 @@ async def run_tool(
         if not rel_path:
             return "Tool error: 'path' is required."
         try:
+            target = _resolve_path(rel_path, base_dir)
+            suffix = Path(rel_path).suffix.lower()
+            if suffix in IMAGE_EXTENSIONS:
+                if target.is_file():
+                    img_res = inspect_image(str(target))
+                    if img_res.get("__ple_image__") is True:
+                        return _format_image_tool_summary(img_res, image_sink)
+                    return json.dumps(img_res, ensure_ascii=False)
+                if hasattr(session, "read_file"):
+                    res = await session.read_file(rel_path)
+                    raw_bytes: Optional[bytes] = None
+                    if isinstance(res, bytes):
+                        raw_bytes = res
+                    elif isinstance(res, dict) and "content_b64" in res:
+                        raw_bytes = base64.b64decode(res["content_b64"])
+                    if raw_bytes is not None:
+                        tmp_path: Optional[Path] = None
+                        try:
+                            with tempfile.NamedTemporaryFile(
+                                suffix=suffix, delete=False
+                            ) as tmp_f:
+                                tmp_f.write(raw_bytes)
+                                tmp_path = Path(tmp_f.name)
+                            img_res = inspect_image(str(tmp_path))
+                            if img_res.get("__ple_image__") is True:
+                                img_res["file_name"] = Path(rel_path).name
+                                img_res["file_path"] = rel_path
+                                return _format_image_tool_summary(img_res, image_sink)
+                            return json.dumps(img_res, ensure_ascii=False)
+                        finally:
+                            if tmp_path is not None and tmp_path.exists():
+                                tmp_path.unlink(missing_ok=True)
             if hasattr(session, "read_file"):
                 res = await session.read_file(rel_path)
                 if isinstance(res, bytes):
@@ -296,7 +407,6 @@ async def run_tool(
                 if isinstance(res, dict) and "content_b64" in res:
                     return base64.b64decode(res["content_b64"]).decode("utf-8", errors="replace")
                 return str(res)
-            target = _resolve_path(rel_path, base_dir)
             return target.read_text(encoding="utf-8", errors="replace")
         except Exception as exc:
             return f"Tool error: {exc}"
@@ -342,6 +452,8 @@ async def run_tool(
         if Path(prev_cwd).exists():
             os.chdir(prev_cwd)
 
+    if isinstance(result, dict) and result.get("__ple_image__") is True:
+        return _format_image_tool_summary(result, image_sink)
     if isinstance(result, str):
         return result[:12000]
     return json.dumps(result, ensure_ascii=False)[:12000]
@@ -558,6 +670,7 @@ EXPLORATION_TOOL_NAMES = {
     "read_pdf_pages",
     "search_pdf_text",
     "extract_pdf_cascade",
+    "inspect_image",
 }
 
 
@@ -565,12 +678,21 @@ def _estimate_messages_chars(messages: List[Dict[str, Any]]) -> int:
     """
     @definition : Estime la taille totale en caractères d'un historique de messages OpenAI.
     @args/params : messages (List[Dict[str, Any]]) - liste des messages de la session.
-    @return : int - nombre approximatif de caractères cumulés.
+    @return : int - nombre approximatif de caractères cumulés (coût fixe pour image_url).
     """
     total = 0
     for msg in messages:
         content = msg.get("content")
-        if content is not None:
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict):
+                    if part.get("type") == "image_url":
+                        total += 1600
+                    else:
+                        total += len(str(part.get("text") or ""))
+                else:
+                    total += len(str(part))
+        elif content is not None:
             total += len(str(content))
         t_calls = msg.get("tool_calls")
         if t_calls:
@@ -581,30 +703,94 @@ def _estimate_messages_chars(messages: List[Dict[str, Any]]) -> int:
     return total
 
 
+def _replace_image_parts_with_placeholder(content: Any) -> Any:
+    """
+    @definition : Remplace les blocs image_url d'un contenu multimodal par un marqueur texte court.
+    @args/params : content (Any) contenu d'un message OpenAI (str ou list).
+    @return : Any contenu sans image base64.
+    """
+    if not isinstance(content, list):
+        return content
+    new_parts: List[Any] = []
+    for part in content:
+        if isinstance(part, dict) and part.get("type") == "image_url":
+            new_parts.append({"type": "text", "text": "[image précédente compactée]"})
+        else:
+            new_parts.append(part)
+    return new_parts
+
+
+def _strip_old_images(
+    messages: List[Dict[str, Any]], max_active_images: int = 3
+) -> List[Dict[str, Any]]:
+    """
+    @definition : Conserve au plus max_active_images blocs image_url récents et compacte les plus anciens.
+    @args/params : messages (List[Dict[str, Any]]), max_active_images (int).
+    @return : List[Dict[str, Any]] historique avec images anciennes remplacées.
+    """
+    seen = 0
+    out: List[Optional[Dict[str, Any]]] = [None] * len(messages)
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        content = msg.get("content")
+        if not isinstance(content, list):
+            out[idx] = msg
+            continue
+        new_parts: List[Any] = [None] * len(content)
+        modified = False
+        for p_idx in range(len(content) - 1, -1, -1):
+            part = content[p_idx]
+            if isinstance(part, dict) and part.get("type") == "image_url":
+                seen += 1
+                if seen <= max_active_images:
+                    new_parts[p_idx] = part
+                else:
+                    new_parts[p_idx] = {
+                        "type": "text",
+                        "text": "[image précédente compactée]",
+                    }
+                    modified = True
+            else:
+                new_parts[p_idx] = part
+        if modified:
+            copied = dict(msg)
+            copied["content"] = new_parts
+            out[idx] = copied
+        else:
+            out[idx] = msg
+    return [m for m in out if m is not None]
+
+
 def _compact_messages(
     messages: List[Dict[str, Any]],
     max_chars: int = 65000,
     keep_recent: int = 12,
     older_tool_limit: int = 350,
+    max_active_images: int = 3,
 ) -> List[Dict[str, Any]]:
     """
-    @definition : Compacte de façon déterministe les anciens retours d'outils sans casser les paires tool_calls/tool.
-    @args/params : messages, max_chars, keep_recent, older_tool_limit.
+    @definition : Compacte de façon déterministe les anciens retours d'outils et anciennes images.
+    @args/params : messages, max_chars, keep_recent, older_tool_limit, max_active_images.
     @return : List[Dict[str, Any]] - historique borné sous max_chars autant que possible.
     """
-    if len(messages) <= 2 or _estimate_messages_chars(messages) <= max_chars:
-        return list(messages)
+    stripped = _strip_old_images(messages, max_active_images=max_active_images)
+    if len(stripped) <= 2 or _estimate_messages_chars(stripped) <= max_chars:
+        return list(stripped)
 
-    prefix = list(messages[:2])
-    split_idx = max(2, len(messages) - keep_recent)
+    prefix = list(stripped[:2])
+    split_idx = max(2, len(stripped) - keep_recent)
     # Ne jamais couper au milieu d'une séquence assistant(tool_calls) -> tool
-    while split_idx > 2 and messages[split_idx].get("role") == "tool":
+    while split_idx > 2 and stripped[split_idx].get("role") == "tool":
         split_idx -= 1
 
     older: List[Dict[str, Any]] = []
-    for msg in messages[2:split_idx]:
+    for msg in stripped[2:split_idx]:
         copied = dict(msg)
-        if copied.get("role") == "tool":
+        if isinstance(copied.get("content"), list):
+            copied["content"] = _replace_image_parts_with_placeholder(
+                copied["content"]
+            )
+        elif copied.get("role") == "tool":
             raw_text = str(copied.get("content") or "")
             if len(raw_text) > older_tool_limit:
                 head = raw_text[:older_tool_limit]
@@ -619,7 +805,7 @@ def _compact_messages(
                 copied["content"] = compact_text
         older.append(copied)
 
-    tail = older + list(messages[split_idx:])
+    tail = older + list(stripped[split_idx:])
     if _estimate_messages_chars(prefix + tail) <= max_chars:
         return prefix + tail
 
@@ -637,18 +823,24 @@ def _compact_messages(
         # Nettoyer tout message tool orphelin éventuel en tête de queue
         while tail and len(tail) > 4 and tail[0].get("role") == "tool":
             tail.pop(0)
-        if str(first.get("content") or "").startswith("[CONTEXT_COMPACTED]"):
+        first_c = first.get("content")
+        if isinstance(first_c, str) and first_c.startswith("[CONTEXT_COMPACTED]"):
             continue
         dropped_any = True
 
     if dropped_any or any(
-        str(m.get("content") or "").startswith("[CONTEXT_COMPACTED]") for m in tail
+        isinstance(m.get("content"), str)
+        and m.get("content", "").startswith("[CONTEXT_COMPACTED]")
+        for m in tail
     ):
         # Éviter d'empiler plusieurs marqueurs consécutifs
         tail = [
             m
             for m in tail
-            if not str(m.get("content") or "").startswith("[CONTEXT_COMPACTED]")
+            if not (
+                isinstance(m.get("content"), str)
+                and m.get("content", "").startswith("[CONTEXT_COMPACTED]")
+            )
         ]
         # Garantir qu'aucun tool orphelin ne précède le marqueur
         while tail and tail[0].get("role") == "tool":
@@ -841,6 +1033,7 @@ async def run_bi_model_agent(
         if t_calls:
             # Réinitialisation du compteur de rejets dès qu'un outil est appelé
             consecutive_gate_rejections = 0
+            p1_images: List[Dict[str, Any]] = []
             for tc in t_calls:
                 tc_id = tc["id"] if isinstance(tc, dict) else tc.id
                 tc_fn = tc["function"] if isinstance(tc, dict) else tc.function
@@ -848,7 +1041,13 @@ async def run_bi_model_agent(
                 tc_args = (
                     tc_fn["arguments"] if isinstance(tc_fn, dict) else tc_fn.arguments
                 )
-                out = await run_tool(session, tc_name, tc_args, work_dir=work_dir)
+                out = await run_tool(
+                    session,
+                    tc_name,
+                    tc_args,
+                    work_dir=work_dir,
+                    image_sink=p1_images,
+                )
                 # Enregistrement des fichiers inspectés en Phase 1 dans WorkingMemory
                 try:
                     parsed_args = (
@@ -867,6 +1066,8 @@ async def run_bi_model_agent(
                 p1_messages.append(
                     {"role": "tool", "tool_call_id": tc_id, "content": out}
                 )
+            if p1_images:
+                p1_messages.append(_build_multimodal_user_message(p1_images))
             continue
 
         exploration_summary = str(content or "").strip()
@@ -947,6 +1148,7 @@ async def run_bi_model_agent(
         if t_calls:
             # Réinitialisation du compteur de rejets dès qu'un outil est appelé
             consecutive_gate_rejections = 0
+            p2_images: List[Dict[str, Any]] = []
             for tc in t_calls:
                 tc_id = tc["id"] if isinstance(tc, dict) else tc.id
                 tc_fn = tc["function"] if isinstance(tc, dict) else tc.function
@@ -954,7 +1156,13 @@ async def run_bi_model_agent(
                 tc_args = (
                     tc_fn["arguments"] if isinstance(tc_fn, dict) else tc_fn.arguments
                 )
-                out = await run_tool(session, tc_name, tc_args, work_dir=work_dir)
+                out = await run_tool(
+                    session,
+                    tc_name,
+                    tc_args,
+                    work_dir=work_dir,
+                    image_sink=p2_images,
+                )
                 # Hook post_tool : audit immédiat des livrables écrits sans attendre finish
                 if local_exists and config.STRICT_SAFETY_GATE_G:
                     hook_note = hooks.run_post_tool(tc_name, tc_args, out, work_dir)
@@ -963,6 +1171,8 @@ async def run_bi_model_agent(
                 p2_messages.append(
                     {"role": "tool", "tool_call_id": tc_id, "content": out}
                 )
+            if p2_images:
+                p2_messages.append(_build_multimodal_user_message(p2_images))
             continue
 
         if not content or not str(content).strip():

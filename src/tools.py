@@ -1,11 +1,14 @@
 # Module des outils d'interaction environnementale, d'extraction et de calcul
 
+import base64
 import subprocess
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Union
 
 import pandas as pd
 import pymupdf
+
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
 
 def list_workspace_files(base_dir: str = ".") -> List[str]:
@@ -24,17 +27,79 @@ def list_workspace_files(base_dir: str = ".") -> List[str]:
     return sorted(fichiers)
 
 
-def read_workspace_file(file_path: str, max_lines: int = 500) -> str:
+def inspect_image(
+    file_path: str, max_side_px: int = 1600
+) -> Dict[str, Any]:
     """
-    @definition : lit et retourne le contenu textuel d'un fichier
+    @definition : charge et redimensionne une image (.png/.jpg/.webp) en PNG base64 pour vision multimodale
+    @args/params : file_path (str) chemin de l'image, max_side_px (int) dimension maximale en pixels
+    @return : Dict[str, Any] métadonnées et charge utile base64 (__ple_image__) ou erreur
+    """
+    # vérification d'existence du fichier image
+    path = Path(file_path)
+    if not path.exists():
+        return {"error": f"Fichier image non trouvé : {file_path}"}
+
+    doc = None
+    orig_pix = None
+    try:
+        orig_pix = pymupdf.Pixmap(str(path))
+        orig_w = int(orig_pix.width)
+        orig_h = int(orig_pix.height)
+        if orig_w <= 0 or orig_h <= 0:
+            return {"error": f"Image vide ou illisible : {file_path}"}
+
+        if max(orig_w, orig_h) <= max_side_px:
+            if orig_pix.alpha:
+                orig_pix = pymupdf.Pixmap(orig_pix, 0)
+            png_bytes = orig_pix.tobytes("png")
+            out_w, out_h = orig_w, orig_h
+        else:
+            # Conserver le ratio exact en pixels malgré la conversion interne points/DPI de PyMuPDF
+            target_scale = float(max_side_px) / float(max(orig_w, orig_h))
+            doc = pymupdf.open(str(path))
+            page = doc[0]
+            mat = pymupdf.Matrix(
+                (orig_w * target_scale) / max(float(page.rect.width), 1.0),
+                (orig_h * target_scale) / max(float(page.rect.height), 1.0),
+            )
+            pix = page.get_pixmap(matrix=mat, alpha=False)
+            png_bytes = pix.tobytes("png")
+            out_w, out_h = int(pix.width), int(pix.height)
+
+        return {
+            "__ple_image__": True,
+            "file_path": str(path),
+            "file_name": path.name,
+            "mime_type": "image/png",
+            "orig_width": orig_w,
+            "orig_height": orig_h,
+            "width": out_w,
+            "height": out_h,
+            "base64_png": base64.b64encode(png_bytes).decode("ascii"),
+        }
+    except Exception as exc:
+        return {"error": f"Erreur lors du chargement de l'image {file_path} : {exc}"}
+    finally:
+        if doc is not None:
+            doc.close()
+
+
+def read_workspace_file(
+    file_path: str, max_lines: int = 500
+) -> Union[str, Dict[str, Any]]:
+    """
+    @definition : lit et retourne le contenu textuel d'un fichier (ou redirige une image vers inspect_image)
     @args/params : file_path (str) chemin du fichier, max_lines (int) limite
-    @return : str contenu textuel du fichier ou message d'erreur
+    @return : Union[str, Dict[str, Any]] contenu textuel ou payload multimodal __ple_image__
     """
-    # tentative de lecture sécurisée
+    # tentative de lecture sécurisée avec redirection multimodale sur les images
     try:
         path = Path(file_path)
         if not path.exists():
             return f"Erreur : Le fichier {file_path} n'existe pas."
+        if path.suffix.lower() in IMAGE_EXTENSIONS:
+            return inspect_image(str(path))
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             lines = [f.readline() for _ in range(max_lines)]
         return "".join(lines)

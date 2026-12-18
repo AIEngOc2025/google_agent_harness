@@ -635,3 +635,134 @@ def test_mep_routing_ifc_routes_to_mechanical_despite_civil_ifc_terms() -> None:
         exploration_summary="DISCIPLINE: civil\nIfcSite and model.ifc hierarchy planned.",
     )
     assert detected == "mechanical"
+
+
+def test_inspect_image_and_multimodal_compaction(tmp_path: Path) -> None:
+    """
+    @definition : vérifie inspect_image, la redirection read_file/*.png et la compaction des anciennes images
+    @args/params : tmp_path (Path) - répertoire temporaire pytest
+    @return : None
+    """
+    import pymupdf
+    from src.tools import inspect_image, read_workspace_file
+    from harness import _compact_messages, _build_multimodal_user_message
+
+    img_path = tmp_path / "plan.png"
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 2000, 1000), False)
+    pix.clear_with(255)
+    pix.save(str(img_path))
+
+    # 1. Redimensionnement et encodage base64 via inspect_image et read_workspace_file
+    payload = inspect_image(str(img_path), max_side_px=1600)
+    assert payload["__ple_image__"] is True
+    assert payload["orig_width"] == 2000
+    assert payload["orig_height"] == 1000
+    assert payload["width"] == 1600
+    assert payload["height"] == 800
+    assert len(payload["base64_png"]) > 100
+
+    redirected = read_workspace_file(str(img_path))
+    assert isinstance(redirected, dict)
+    assert redirected["__ple_image__"] is True
+
+    # 2. Injection image_url sans base64 dans role=tool lors d'un appel run_bi_model_agent
+    class MultimodalMockClient:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.recorded_messages: List[Any] = []
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(create=self.create)
+            )
+
+        async def create(self, **kwargs: Any) -> Any:
+            self.recorded_messages.append(json.loads(json.dumps(kwargs["messages"])))
+            idx = self.calls
+            self.calls += 1
+            if idx == 0:
+                msg = ScriptedMessage(
+                    call={
+                        "id": "p1_img",
+                        "type": "function",
+                        "function": {
+                            "name": "read_file",
+                            "arguments": json.dumps({"path": "plan.png"}),
+                        },
+                    },
+                    content=None,
+                )
+            elif idx == 1:
+                msg = ScriptedMessage(content="DISCIPLINE: mechanical\nPlan lu.")
+            elif idx == 2:
+                msg = ScriptedMessage(
+                    call={
+                        "id": "p2_write",
+                        "type": "function",
+                        "function": {
+                            "name": "write_file",
+                            "arguments": json.dumps(
+                                {
+                                    "path": "result.json",
+                                    "content": json.dumps({"ok": True}),
+                                }
+                            ),
+                        },
+                    },
+                    content=None,
+                )
+            else:
+                msg = ScriptedMessage(content="Terminé.")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=msg, finish_reason="stop")],
+                usage=None,
+            )
+
+    client = MultimodalMockClient()
+    res = asyncio.run(
+        run_bi_model_agent(
+            session=SyntheticSession(tmp_path, "Inspect plan.png and write result.json."),
+            client=client,
+            max_calls=20,
+        )
+    )
+    assert res["phase1_calls"] == 2
+    second_p1_msgs = client.recorded_messages[1]
+    tool_msgs = [m for m in second_p1_msgs if m.get("role") == "tool"]
+    assert tool_msgs and "data:image/png;base64" not in str(tool_msgs[0]["content"])
+    multimodal_msgs = [
+        m for m in second_p1_msgs if m.get("role") == "user" and isinstance(m.get("content"), list)
+    ]
+    assert len(multimodal_msgs) == 1
+    assert any(
+        isinstance(part, dict)
+        and part.get("type") == "image_url"
+        and str(part.get("image_url", {}).get("url", "")).startswith("data:image/png;base64,")
+        for part in multimodal_msgs[0]["content"]
+    )
+
+    # 3. Compaction des anciennes images au-delà de max_active_images=3
+    hist: List[Dict[str, Any]] = [
+        {"role": "system", "content": "SYS"},
+        {"role": "user", "content": "USR"},
+    ]
+    for i in range(4):
+        sample = dict(payload)
+        sample["file_name"] = f"img_{i}.png"
+        hist.append(_build_multimodal_user_message([sample]))
+
+    compacted = _compact_messages(hist, max_chars=65000, max_active_images=3)
+    active_urls = [
+        part
+        for m in compacted
+        if isinstance(m.get("content"), list)
+        for part in m["content"]
+        if isinstance(part, dict) and part.get("type") == "image_url"
+    ]
+    placeholders = [
+        part
+        for m in compacted
+        if isinstance(m.get("content"), list)
+        for part in m["content"]
+        if isinstance(part, dict) and part.get("text") == "[image précédente compactée]"
+    ]
+    assert len(active_urls) == 3
+    assert len(placeholders) == 1
