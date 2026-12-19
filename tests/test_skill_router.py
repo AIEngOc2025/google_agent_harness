@@ -902,3 +902,45 @@ def test_gpu_pilot_fails_fast_when_task_dir_missing(tmp_path: Path) -> None:
     workdir, instruction = _load_task_context(task_dir)
     assert workdir == sub_ws
     assert instruction == instruction_text
+
+
+def test_create_completion_fails_fast_on_daily_quota_429(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    @definition : Vérifie l'absence de retry/sleep sur un 429 de quota journalier (PerDay / retryDelay > 300 s).
+    @args/params : monkeypatch (pytest.MonkeyPatch) - fixture pytest pour neutraliser asyncio.sleep.
+    @return : None.
+    """
+    import harness as h_mod
+
+    assert h_mod._is_daily_quota_error("429 resource_exhausted. please retry in 12.5s.") is False
+    assert h_mod._is_daily_quota_error("429 quota {'retryDelay': '600s'}") is True
+
+    async def _fail_if_slept(_delay: float) -> None:
+        raise AssertionError("asyncio.sleep must not be called on daily quota 429")
+
+    monkeypatch.setattr(h_mod.asyncio, "sleep", _fail_if_slept)
+
+    class DailyQuotaClient:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **_kwargs: Any) -> Any:
+            self.calls += 1
+            raise RuntimeError(
+                "Error code: 429 - GenerateRequestsPerDayPerProjectPerModel-FreeTier. "
+                "Please retry in 14h47m29s. retryDelay: '53249s'"
+            )
+
+    client = DailyQuotaClient()
+    with pytest.raises(RuntimeError, match="GenerateRequestsPerDayPerProjectPerModel"):
+        asyncio.run(
+            h_mod._create_completion_with_compaction(
+                client,
+                [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}],
+                model="gemini-3.8-flash",
+            )
+        )
+    assert client.calls == 1

@@ -895,6 +895,32 @@ def _compact_messages(
     return prefix + tail
 
 
+def _is_daily_quota_error(err_text: str) -> bool:
+    """
+    @definition : Détecte un épuisement de quota journalier (429 PerDay ou retryDelay > 300 s).
+    @args/params : err_text (str) - message d'exception (insensible à la casse).
+    @return : bool - True si le retry immédiat est inutile, sinon False.
+    """
+    err_low = err_text.lower()
+    daily_tokens = (
+        "per day",
+        "requestsperday",
+        "free_tier_requests",
+        "daily limit",
+        "daily quota",
+    )
+    if any(tok in err_low for tok in daily_tokens):
+        return True
+    if re.search(r"retry in \d+h", err_low):
+        return True
+    delay_match = re.search(
+        r"retrydelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s", err_low
+    ) or re.search(r"retry in (\d+(?:\.\d+)?)s", err_low)
+    if delay_match and float(delay_match.group(1)) > 300.0:
+        return True
+    return False
+
+
 async def _create_completion_with_compaction(
     client: Any,
     messages: List[Dict[str, Any]],
@@ -930,6 +956,9 @@ async def _create_completion_with_compaction(
                 tok in err_low
                 for tok in ("429", "resource_exhausted", "rate limit", "ratelimit")
             )
+            # Échec immédiat sur quota journalier épuisé (évite d'attendre plusieurs minutes pour rien)
+            if is_rate_limit and _is_daily_quota_error(err_low):
+                raise
             is_transient = any(
                 tok in err_low
                 for tok in ("503", "unavailable", "high demand", "overloaded")
