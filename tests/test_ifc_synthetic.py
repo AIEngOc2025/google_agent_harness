@@ -692,3 +692,123 @@ def test_mep_aggregates_all_service_errors_and_reports_gap(tmp_path: Path) -> No
     audit = packager.validate_deliverables()
     assert audit["all_valid"] is False
     assert any("missing MEP service segments for busway" in e for e in audit["ifc_errors"])
+
+
+def test_mep_z_band_and_hard_clash_gates(tmp_path: Path) -> None:
+    """
+    @definition : Vérifie le garde-fou de bande Z [2600, 4300] mm et la détection locale de collisions dures.
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    import ifcopenshell
+    import ifcopenshell.api
+    import numpy as np
+    from src.ple_hybrid_harness import DeliverablePackager
+
+    pytest.importorskip("ifcopenshell")
+
+    def _add_obstacles(ifc_path: Path, obstacles: List[tuple]) -> None:
+        model = ifcopenshell.open(str(ifc_path))
+        storey = model.by_type("IfcBuildingStorey")[0]
+        body = [
+            c
+            for c in model.by_type("IfcGeometricRepresentationSubContext")
+            if getattr(c, "ContextIdentifier", None) == "Body"
+        ][0]
+        for obs_cls, obs_name, cx_m, cy_m, z_m, lx_m, ly_m, depth_m in obstacles:
+            ent = ifcopenshell.api.run(
+                "root.create_entity", model, ifc_class=obs_cls, name=obs_name
+            )
+            hx, hy = lx_m / 2.0, ly_m / 2.0
+            rep = ifcopenshell.api.run(
+                "geometry.add_slab_representation",
+                model,
+                context=body,
+                depth=depth_m,
+                polyline=[(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)],
+            )
+            ifcopenshell.api.run(
+                "geometry.assign_representation", model, product=ent, representation=rep
+            )
+            mat = np.eye(4)
+            mat[0, 3], mat[1, 3], mat[2, 3] = cx_m, cy_m, z_m
+            ifcopenshell.api.run(
+                "geometry.edit_object_placement", model, product=ent, matrix=mat
+            )
+            ifcopenshell.api.run(
+                "spatial.assign_container", model, products=[ent], relating_structure=storey
+            )
+        model.write(str(ifc_path))
+
+    # 1. Bande Z invalide sur les 3 services (tray 1.0 m, busway 5.0 m, chw -1.0 m)
+    bad_z = tmp_path / "bad_z.ifc"
+    _build_mep_test_ifc(
+        bad_z,
+        [
+            ("IfcCableCarrierSegment", "tray_1", "cable_tray", 5.0, 3.0, 1.0, 10.0, 0.3, 0.1),
+            ("IfcCableCarrierSegment", "tray_2", "cable_tray", 1.0, 5.0, 1.0, 0.3, 4.0, 0.1),
+            ("IfcCableCarrierSegment", "tray_3", "cable_tray", 9.0, 5.0, 1.0, 0.3, 4.0, 0.1),
+            ("IfcBuildingElementProxy", "bus_1", "busway", 5.0, 3.0, 5.0, 10.0, 0.2, 0.15),
+            ("IfcBuildingElementProxy", "bus_2", "busway", 1.0, 5.0, 5.0, 0.2, 4.0, 0.15),
+            ("IfcBuildingElementProxy", "bus_3", "busway", 9.0, 5.0, 5.0, 0.2, 4.0, 0.15),
+            ("IfcPipeSegment", "chw_1", "chw_pipe", 5.0, 3.0, -1.0, 10.0, 0.15, 0.15),
+            ("IfcPipeSegment", "chw_2", "chw_pipe", 1.0, 5.0, -1.0, 0.15, 4.0, 0.15),
+            ("IfcPipeSegment", "chw_3", "chw_pipe", 9.0, 5.0, -1.0, 0.15, 4.0, 0.15),
+        ],
+    )
+    err_z = DeliverablePackager._check_ifc_mep_segments(bad_z, require_all_services=True)
+    assert err_z is not None
+    for svc in ("cable_tray", "busway", "chw_pipe"):
+        assert f"service '{svc}' has 3 segment(s) outside overhead Z band" in err_z
+
+    # 2. Collision dure entre deux services MEP distincts (cable_tray et chw_pipe à Z=3.5 m)
+    cross_clash = tmp_path / "cross_clash.ifc"
+    _build_mep_test_ifc(
+        cross_clash,
+        [
+            ("IfcCableCarrierSegment", "tray_1", "cable_tray", 5.0, 3.0, 3.5, 10.0, 0.3, 0.1),
+            ("IfcCableCarrierSegment", "tray_2", "cable_tray", 1.0, 5.0, 3.5, 0.3, 4.0, 0.1),
+            ("IfcCableCarrierSegment", "tray_3", "cable_tray", 9.0, 5.0, 3.5, 0.3, 4.0, 0.1),
+            ("IfcBuildingElementProxy", "bus_1", "busway", 5.0, 3.0, 3.0, 10.0, 0.2, 0.15),
+            ("IfcBuildingElementProxy", "bus_2", "busway", 1.0, 5.0, 3.0, 0.2, 4.0, 0.15),
+            ("IfcBuildingElementProxy", "bus_3", "busway", 9.0, 5.0, 3.0, 0.2, 4.0, 0.15),
+            ("IfcPipeSegment", "chw_1", "chw_pipe", 5.0, 3.0, 3.5, 10.0, 0.15, 0.15),
+            ("IfcPipeSegment", "chw_2", "chw_pipe", 1.0, 5.0, 3.5, 0.15, 4.0, 0.15),
+            ("IfcPipeSegment", "chw_3", "chw_pipe", 9.0, 5.0, 3.5, 0.15, 4.0, 0.15),
+        ],
+    )
+    err_cross = DeliverablePackager._check_ifc_mep_segments(cross_clash, require_all_services=True)
+    assert err_cross is not None
+    assert "hard clash(es) between different MEP services" in err_cross
+
+    # 3. Collision dure MEP vs poteau IfcColumn traversant le tronc
+    col_clash = tmp_path / "col_clash.ifc"
+    valid_segs = [
+        ("IfcCableCarrierSegment", "tray_1", "cable_tray", 5.0, 3.0, 3.6, 10.0, 0.3, 0.1),
+        ("IfcCableCarrierSegment", "tray_2", "cable_tray", 1.0, 5.0, 3.6, 0.3, 4.0, 0.1),
+        ("IfcCableCarrierSegment", "tray_3", "cable_tray", 9.0, 5.0, 3.6, 0.3, 4.0, 0.1),
+        ("IfcBuildingElementProxy", "bus_1", "busway", 5.0, 3.0, 3.0, 10.0, 0.2, 0.15),
+        ("IfcBuildingElementProxy", "bus_2", "busway", 1.0, 5.0, 3.0, 0.2, 4.0, 0.15),
+        ("IfcBuildingElementProxy", "bus_3", "busway", 9.0, 5.0, 3.0, 0.2, 4.0, 0.15),
+        ("IfcPipeSegment", "chw_1", "chw_pipe", 5.0, 3.0, 2.6, 10.0, 0.15, 0.15),
+        ("IfcPipeSegment", "chw_2", "chw_pipe", 1.0, 5.0, 2.6, 0.15, 4.0, 0.15),
+        ("IfcPipeSegment", "chw_3", "chw_pipe", 9.0, 5.0, 2.6, 0.15, 4.0, 0.15),
+    ]
+    _build_mep_test_ifc(col_clash, valid_segs)
+    _add_obstacles(col_clash, [("IfcColumn", "Col_A1", 5.0, 3.0, 0.0, 0.5, 0.5, 4.0)])
+    err_col = DeliverablePackager._check_ifc_mep_segments(col_clash, require_all_services=True)
+    assert err_col is not None
+    assert "hard clash(es) between MEP segments and structural/equipment obstacles" in err_col
+    assert "Col_A1" in err_col
+
+    # 4. Modèle propre avec poteau décalé et rack sous le réseau aérien => aucune erreur
+    clean_ifc = tmp_path / "clean_mep.ifc"
+    _build_mep_test_ifc(clean_ifc, valid_segs)
+    _add_obstacles(
+        clean_ifc,
+        [
+            ("IfcColumn", "Col_Clear", 5.0, 1.0, 0.0, 0.5, 0.5, 4.5),
+            ("IfcFurniture", "Rack_A01", 5.0, 3.0, 0.0, 1.2, 1.2, 2.0),
+        ],
+    )
+    assert DeliverablePackager._check_ifc_mep_segments(clean_ifc, require_all_services=True) is None

@@ -468,6 +468,21 @@ class DeliverablePackager:
         return (math.sqrt(dx * dx + dy * dy + dz * dz), dx, dy, dz)
 
     @staticmethod
+    def _aabb_overlap_mm(
+        a: Tuple[float, float, float, float, float, float],
+        b: Tuple[float, float, float, float, float, float],
+    ) -> Tuple[float, float, float]:
+        """
+        @definition : Calcule le chevauchement (mm) selon X, Y et Z entre deux boîtes englobantes 3D.
+        @args/params : a (Tuple), b (Tuple) - boîtes englobantes (xmin, ymin, zmin, xmax, ymax, zmax) en mm.
+        @return : Tuple[float, float, float] - (overlap_x_mm, overlap_y_mm, overlap_z_mm).
+        """
+        ox = min(a[3], b[3]) - max(a[0], b[0])
+        oy = min(a[4], b[4]) - max(a[1], b[1])
+        oz = min(a[5], b[5]) - max(a[2], b[2])
+        return (ox, oy, oz)
+
+    @staticmethod
     def _analyze_connected_components_3d(
         aabbs: List[Tuple[float, float, float, float, float, float]],
         tol_mm: float = 250.0,
@@ -662,21 +677,26 @@ class DeliverablePackager:
             if check_multi:
                 unit_to_mm = 1.0 if uses_mm else 1000.0
                 service_aabbs: Dict[str, List[Tuple[float, float, float, float, float, float]]] = {}
+                service_named_boxes: Dict[
+                    str, List[Tuple[str, Tuple[float, float, float, float, float, float]]]
+                ] = {}
                 for svc, ents in services_present.items():
                     if len(ents) < 3:
                         mep_issues.append(
                             f"service '{svc}' has only {len(ents)} segment(s) "
                             "(minimum 3 connected trunk/branch segments required)"
                         )
-                    boxes = [
-                        b
-                        for b in (
-                            DeliverablePackager._extract_entity_aabb_mm(ent, unit_to_mm)
-                            for ent in ents
-                        )
-                        if b is not None
-                    ]
+                    named_boxes: List[
+                        Tuple[str, Tuple[float, float, float, float, float, float]]
+                    ] = []
+                    for idx, ent in enumerate(ents):
+                        box = DeliverablePackager._extract_entity_aabb_mm(ent, unit_to_mm)
+                        if box is not None:
+                            ent_name = str(getattr(ent, "Name", None) or f"{svc}_{idx}")
+                            named_boxes.append((ent_name, box))
+                    boxes = [b for _, b in named_boxes]
                     service_aabbs[svc] = boxes
+                    service_named_boxes[svc] = named_boxes
                     if len(boxes) >= 2:
                         n_comp, best_gap = DeliverablePackager._analyze_connected_components_3d(
                             boxes, tol_mm=250.0
@@ -693,6 +713,27 @@ class DeliverablePackager:
                                 f"network components (must form 1 connected graph with joint gap <= 250 mm{gap_suffix})"
                             )
 
+                    # Contrôle de la bande d'élévation aérienne libre [2600, 4300] mm
+                    bad_boxes: List[Tuple[float, float, float, float, float, float]] = []
+                    for box in boxes:
+                        x0, y0, z0, x1, y1, z1 = box
+                        is_horiz = (
+                            max(x1 - x0, y1 - y0) >= (z1 - z0)
+                            or (z1 - z0) <= 600.0
+                        )
+                        if (is_horiz and (z0 < 2599.0 or z1 > 4301.0)) or (
+                            z0 < -1.0 or z1 > 4501.0
+                        ):
+                            bad_boxes.append(box)
+                    if bad_boxes:
+                        min_z = min(b[2] for b in bad_boxes)
+                        max_z = max(b[5] for b in bad_boxes)
+                        mep_issues.append(
+                            f"service '{svc}' has {len(bad_boxes)} segment(s) outside "
+                            f"overhead Z band [2600, 4300] mm (observed z=[{min_z:.0f}, {max_z:.0f}] mm; "
+                            "keep all horizontal runs >= 2600 mm headroom and <= 4300 mm below ceiling/sprinklers)"
+                        )
+
                 tray_boxes = service_aabbs.get("cable_tray", [])
                 bus_boxes = service_aabbs.get("busway", [])
                 if tray_boxes and bus_boxes:
@@ -704,6 +745,83 @@ class DeliverablePackager:
                             f"cable_tray and busway edge-to-edge "
                             f"separation is {min_sep:.1f} mm (< 300 mm required)"
                         )
+
+                # Détection locale de collisions dures (> 2 mm) entre services MEP distincts
+                svc_names = sorted(service_named_boxes.keys())
+                cross_clashes = 0
+                cross_samples: List[str] = []
+                for idx_a in range(len(svc_names)):
+                    for idx_b in range(idx_a + 1, len(svc_names)):
+                        for name_a, box_a in service_named_boxes[svc_names[idx_a]]:
+                            for name_b, box_b in service_named_boxes[svc_names[idx_b]]:
+                                ox, oy, oz = DeliverablePackager._aabb_overlap_mm(
+                                    box_a, box_b
+                                )
+                                if ox > 2.0 and oy > 2.0 and oz > 2.0:
+                                    cross_clashes += 1
+                                    if len(cross_samples) < 3:
+                                        cross_samples.append(f"{name_a} vs {name_b}")
+                if cross_clashes > 0:
+                    mep_issues.append(
+                        f"{cross_clashes} hard clash(es) between different MEP services "
+                        f"(e.g. {', '.join(cross_samples)}; use distinct non-overlapping Z elevations)"
+                    )
+
+                # Détection locale de collisions dures (> 2 mm) MEP vs structure/équipements du modèle
+                obstacle_entities: List[Any] = []
+                obs_seen_ids: Set[int] = set()
+                for obs_cls in (
+                    "IfcColumn",
+                    "IfcBeam",
+                    "IfcWall",
+                    "IfcWallStandardCase",
+                    "IfcSlab",
+                    "IfcFurniture",
+                ):
+                    for obs in model.by_type(obs_cls):
+                        if obs.id() not in seen_ids and obs.id() not in obs_seen_ids:
+                            obs_seen_ids.add(obs.id())
+                            obstacle_entities.append(obs)
+                skip_zone_tokens = ("zone", "envelope", "boundary", "room", "hall", "plenum")
+                for proxy in model.by_type("IfcBuildingElementProxy"):
+                    if proxy.id() in seen_ids or proxy.id() in obs_seen_ids:
+                        continue
+                    p_label = " ".join(
+                        str(getattr(proxy, attr, "") or "")
+                        for attr in ("Name", "ObjectType", "Description")
+                    ).lower()
+                    if any(tok in p_label for tok in skip_zone_tokens):
+                        continue
+                    obs_seen_ids.add(proxy.id())
+                    obstacle_entities.append(proxy)
+
+                obs_named_boxes: List[
+                    Tuple[str, Tuple[float, float, float, float, float, float]]
+                ] = []
+                for idx_o, obs in enumerate(obstacle_entities):
+                    obs_box = DeliverablePackager._extract_entity_aabb_mm(obs, unit_to_mm)
+                    if obs_box is not None:
+                        obs_name = str(getattr(obs, "Name", None) or f"obstacle_{idx_o}")
+                        obs_named_boxes.append((obs_name, obs_box))
+
+                bg_clashes = 0
+                bg_samples: List[str] = []
+                for svc_key in svc_names:
+                    for seg_name, seg_box in service_named_boxes[svc_key]:
+                        for obs_name, obs_box in obs_named_boxes:
+                            ox, oy, oz = DeliverablePackager._aabb_overlap_mm(
+                                seg_box, obs_box
+                            )
+                            if ox > 2.0 and oy > 2.0 and oz > 2.0:
+                                bg_clashes += 1
+                                if len(bg_samples) < 3:
+                                    bg_samples.append(f"{seg_name} vs {obs_name}")
+                if bg_clashes > 0:
+                    mep_issues.append(
+                        f"{bg_clashes} hard clash(es) between MEP segments and "
+                        f"structural/equipment obstacles (e.g. {', '.join(bg_samples)}; "
+                        "shift X/Y/Z clear of columns, racks and equipment by > 2 mm)"
+                    )
             if mep_issues:
                 return f"{ifc_path.name}: " + "; ".join(mep_issues)
             return None
