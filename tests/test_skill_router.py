@@ -880,3 +880,25 @@ def test_deliverable_gate_prompt_requires_tool_call(tmp_path: Path) -> None:
     prompt = blockers[0]["prompt"]
     assert "write_file" in prompt and "execute_python_code" in prompt
     assert "texte seul" in prompt.lower()
+
+
+def test_gpu_pilot_fails_fast_when_task_dir_missing(tmp_path: Path) -> None:
+    """
+    @definition : Vérifie que _load_task_context lève FileNotFoundError immédiatement si la tâche est absente.
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    from scripts.run_kaggle_gpu_gemma4 import _load_task_context
+
+    with pytest.raises(FileNotFoundError, match="Cell 4"):
+        _load_task_context(tmp_path / "missing-task")
+
+    task_dir = tmp_path / "valid-task"
+    sub_ws = task_dir / "environment" / "filesystem" / "sub_ws"
+    sub_ws.mkdir(parents=True)
+    instruction_text = "Route overhead MEP services cleanly."
+    (task_dir / "instruction.md").write_text(instruction_text, encoding="utf-8")
+
+    workdir, instruction = _load_task_context(task_dir)
+    assert workdir == sub_ws
+    assert instruction == instruction_text

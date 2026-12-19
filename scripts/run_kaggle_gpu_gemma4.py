@@ -59,6 +59,25 @@ def _resolve_task_workdir(task_dir: Path) -> Path:
     return task_dir
 
 
+def _load_task_context(task_dir: Path) -> tuple[Path, str]:
+    """
+    @definition : Résout et vérifie la présence du workspace et de l'instruction de la tâche avant de lancer le modèle.
+    @args/params : task_dir (Path) - dossier racine de la tâche téléchargée.
+    @return : tuple[Path, str] - (chemin du workspace, texte de l'instruction).
+    """
+    workdir = _resolve_task_workdir(task_dir)
+    instruction_path = task_dir / "instruction.md"
+    if not instruction_path.exists():
+        instruction_path = workdir / "Task.md"
+    # Échec immédiat si Cellule 4 (snapshot_download) n'a pas été exécutée
+    if not workdir.is_dir() or not instruction_path.is_file():
+        raise FileNotFoundError(
+            f"Task workspace or instruction missing under '{task_dir}'. "
+            "Run the task download step (Cell 4) first."
+        )
+    return (workdir, instruction_path.read_text(encoding="utf-8"))
+
+
 async def run_gpu_pilot() -> None:
     """
     @definition : Lance un pilote mono-modèle bi-agent sur serveur GPU local.
@@ -70,15 +89,8 @@ async def run_gpu_pilot() -> None:
     task_dir = Path(
         os.environ.get("PLE_TASK_DIR", "data/tasks/data-center-site-model")
     )
-    workdir = _resolve_task_workdir(task_dir)
-    instruction_path = task_dir / "instruction.md"
-    if not instruction_path.exists():
-        instruction_path = workdir / "Task.md"
-    instruction = (
-        instruction_path.read_text(encoding="utf-8")
-        if instruction_path.exists()
-        else "Inspect workspace files and produce the required deliverable."
-    )
+    # Vérifier immédiatement que le workspace et l'instruction existent
+    workdir, instruction = _load_task_context(task_dir)
 
     # Client OpenAI-compatible (serveur local GPU ou endpoint Gemini API)
     api_key = (
