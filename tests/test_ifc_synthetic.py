@@ -557,7 +557,9 @@ def test_mep_multi_service_connectivity_and_separation_gate(tmp_path: Path) -> N
             ("IfcPipeSegment", "chw_3", "chw_pipe", 9.0, 5.0, 2.6, 0.15, 4.0, 0.15),
         ],
     )
-    err_few = DeliverablePackager._check_ifc_mep_segments(too_few, require_all_services=True)
+    err_few = DeliverablePackager._check_ifc_mep_segments(
+        too_few, require_all_services=True, min_segments_per_service=3
+    )
     assert err_few is not None and "only 1 segment" in err_few
 
     # 2. Rejeter un graphe non connexe (bus_3 isolé à +3 m du tronc)
@@ -576,7 +578,9 @@ def test_mep_multi_service_connectivity_and_separation_gate(tmp_path: Path) -> N
             ("IfcPipeSegment", "chw_3", "chw_pipe", 9.0, 5.0, 2.6, 0.15, 4.0, 0.15),
         ],
     )
-    err_disc = DeliverablePackager._check_ifc_mep_segments(disconnected, require_all_services=True)
+    err_disc = DeliverablePackager._check_ifc_mep_segments(
+        disconnected, require_all_services=True, min_segments_per_service=3
+    )
     assert err_disc is not None and "disconnected" in err_disc
 
     # 3. Rejeter une séparation tray <-> busway < 300 mm (bus Z=3.3..3.45, tray Z=3.5..3.6 => gap 50 mm)
@@ -595,7 +599,9 @@ def test_mep_multi_service_connectivity_and_separation_gate(tmp_path: Path) -> N
             ("IfcPipeSegment", "chw_3", "chw_pipe", 9.0, 5.0, 2.6, 0.15, 4.0, 0.15),
         ],
     )
-    err_gap = DeliverablePackager._check_ifc_mep_segments(close_gap, require_all_services=True)
+    err_gap = DeliverablePackager._check_ifc_mep_segments(
+        close_gap, require_all_services=True, min_segments_per_service=3
+    )
     assert err_gap is not None and "separation" in err_gap
 
     # 4. Accepter un réseau 3 services connexe avec jeu bord-à-bord >= 350 mm
@@ -614,7 +620,12 @@ def test_mep_multi_service_connectivity_and_separation_gate(tmp_path: Path) -> N
             ("IfcPipeSegment", "chw_3", "chw_pipe", 9.0, 5.0, 2.6, 0.15, 4.0, 0.15),
         ],
     )
-    assert DeliverablePackager._check_ifc_mep_segments(valid_mep, require_all_services=True) is None
+    assert (
+        DeliverablePackager._check_ifc_mep_segments(
+            valid_mep, require_all_services=True, min_segments_per_service=3
+        )
+        is None
+    )
 
 
 def test_mep_aggregates_all_service_errors_and_reports_gap(tmp_path: Path) -> None:
@@ -649,7 +660,9 @@ def test_mep_aggregates_all_service_errors_and_reports_gap(tmp_path: Path) -> No
             ("IfcPipeSegment", "chw_3_high", "chw_pipe", 9.0, 3.0, 3.25, 0.15, 0.15, 0.15),
         ],
     )
-    err = DeliverablePackager._check_ifc_mep_segments(agg_ifc, require_all_services=True)
+    err = DeliverablePackager._check_ifc_mep_segments(
+        agg_ifc, require_all_services=True, min_segments_per_service=3
+    )
     assert err is not None
     assert "missing MEP service segments for busway" in err
     assert "service 'cable_tray' has 2 disconnected" in err
@@ -756,7 +769,9 @@ def test_mep_z_band_and_hard_clash_gates(tmp_path: Path) -> None:
             ("IfcPipeSegment", "chw_3", "chw_pipe", 9.0, 5.0, -1.0, 0.15, 4.0, 0.15),
         ],
     )
-    err_z = DeliverablePackager._check_ifc_mep_segments(bad_z, require_all_services=True)
+    err_z = DeliverablePackager._check_ifc_mep_segments(
+        bad_z, require_all_services=True, min_segments_per_service=3
+    )
     assert err_z is not None
     for svc in ("cable_tray", "busway", "chw_pipe"):
         assert f"service '{svc}' has 3 segment(s) outside overhead Z band" in err_z
@@ -777,7 +792,9 @@ def test_mep_z_band_and_hard_clash_gates(tmp_path: Path) -> None:
             ("IfcPipeSegment", "chw_3", "chw_pipe", 9.0, 5.0, 3.5, 0.15, 4.0, 0.15),
         ],
     )
-    err_cross = DeliverablePackager._check_ifc_mep_segments(cross_clash, require_all_services=True)
+    err_cross = DeliverablePackager._check_ifc_mep_segments(
+        cross_clash, require_all_services=True, min_segments_per_service=3
+    )
     assert err_cross is not None
     assert "hard clash(es) between different MEP services" in err_cross
 
@@ -796,7 +813,9 @@ def test_mep_z_band_and_hard_clash_gates(tmp_path: Path) -> None:
     ]
     _build_mep_test_ifc(col_clash, valid_segs)
     _add_obstacles(col_clash, [("IfcColumn", "Col_A1", 5.0, 3.0, 0.0, 0.5, 0.5, 4.0)])
-    err_col = DeliverablePackager._check_ifc_mep_segments(col_clash, require_all_services=True)
+    err_col = DeliverablePackager._check_ifc_mep_segments(
+        col_clash, require_all_services=True, min_segments_per_service=3
+    )
     assert err_col is not None
     assert "hard clash(es) between MEP segments and structural/equipment obstacles" in err_col
     assert "Col_A1" in err_col
@@ -811,4 +830,107 @@ def test_mep_z_band_and_hard_clash_gates(tmp_path: Path) -> None:
             ("IfcFurniture", "Rack_A01", 5.0, 3.0, 0.0, 1.2, 1.2, 2.0),
         ],
     )
-    assert DeliverablePackager._check_ifc_mep_segments(clean_ifc, require_all_services=True) is None
+    assert (
+        DeliverablePackager._check_ifc_mep_segments(
+            clean_ifc, require_all_services=True, min_segments_per_service=3
+        )
+        is None
+    )
+
+
+def test_mep_min_segments_default_6_and_rack_coverage_gate(tmp_path: Path) -> None:
+    """
+    @definition : Vérifie le seuil par défaut de 6 segments/service et la couverture XY >= 80 % des racks.
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    import ifcopenshell
+    import ifcopenshell.api
+    import numpy as np
+    from src.ple_hybrid_harness import DeliverablePackager
+
+    pytest.importorskip("ifcopenshell")
+
+    def _service_tree(cls_name: str, prefix: str, svc: str, z_m: float, branch_ys: List[float]) -> List[tuple]:
+        segs = [(cls_name, f"{prefix}_spine", svc, 1.0, 10.5, z_m, 0.2, 18.0, 0.1)]
+        for idx, y_m in enumerate(branch_ys):
+            segs.append((cls_name, f"{prefix}_b{idx}", svc, 5.0, y_m, z_m, 8.0, 0.2, 0.1))
+        return segs
+
+    def _add_racks(ifc_path: Path, ys_m: List[float]) -> None:
+        model = ifcopenshell.open(str(ifc_path))
+        storey = model.by_type("IfcBuildingStorey")[0]
+        body = [
+            c
+            for c in model.by_type("IfcGeometricRepresentationSubContext")
+            if getattr(c, "ContextIdentifier", None) == "Body"
+        ][0]
+        for idx, y_m in enumerate(ys_m):
+            rack = ifcopenshell.api.run(
+                "root.create_entity", model, ifc_class="IfcFurniture", name=f"Rack_{idx}"
+            )
+            rep = ifcopenshell.api.run(
+                "geometry.add_slab_representation",
+                model,
+                context=body,
+                depth=2.0,
+                polyline=[(-0.6, -0.6), (0.6, -0.6), (0.6, 0.6), (-0.6, 0.6)],
+            )
+            ifcopenshell.api.run(
+                "geometry.assign_representation", model, product=rack, representation=rep
+            )
+            mat = np.eye(4)
+            mat[0, 3], mat[1, 3], mat[2, 3] = 5.0, y_m, 0.0
+            ifcopenshell.api.run(
+                "geometry.edit_object_placement", model, product=rack, matrix=mat
+            )
+            ifcopenshell.api.run(
+                "spatial.assign_container", model, products=[rack], relating_structure=storey
+            )
+        model.write(str(ifc_path))
+
+    # Cas 1 : défaut min_segments_per_service=6 rejette chw_pipe limité à 3 segments
+    short_chw = tmp_path / "short_chw.ifc"
+    segs_short = (
+        _service_tree("IfcCableCarrierSegment", "tray", "cable_tray", 3.6, [3.0, 6.0, 9.0, 12.0, 15.0])
+        + _service_tree("IfcBuildingElementProxy", "bus", "busway", 3.0, [3.0, 6.0, 9.0, 12.0, 15.0])
+        + _service_tree("IfcPipeSegment", "chw", "chw_pipe", 2.6, [9.0, 12.0])
+    )
+    _build_mep_test_ifc(short_chw, segs_short)
+    err_short = DeliverablePackager._check_ifc_mep_segments(short_chw, require_all_services=True)
+    assert err_short is not None
+    assert "service 'chw_pipe' has only 3 segment(s)" in err_short
+    assert "minimum 6" in err_short
+
+    # Cas 2 : 6 segments chw_pipe regroupés sur Y=9..12 m => couverture < 80 % des 6 racks rejetée
+    low_cov = tmp_path / "low_cov.ifc"
+    rack_ys = [3.0, 6.0, 9.0, 12.0, 15.0, 18.0]
+    segs_low_cov = (
+        _service_tree("IfcCableCarrierSegment", "tray", "cable_tray", 3.6, rack_ys)
+        + _service_tree("IfcBuildingElementProxy", "bus", "busway", 3.0, rack_ys)
+        + [
+            ("IfcPipeSegment", "chw_spine", "chw_pipe", 9.0, 10.5, 2.6, 0.2, 4.0, 0.1),
+            ("IfcPipeSegment", "chw_b0", "chw_pipe", 9.0, 9.0, 2.6, 2.0, 0.2, 0.1),
+            ("IfcPipeSegment", "chw_b1", "chw_pipe", 9.0, 9.8, 2.6, 2.0, 0.2, 0.1),
+            ("IfcPipeSegment", "chw_b2", "chw_pipe", 9.0, 10.5, 2.6, 2.0, 0.2, 0.1),
+            ("IfcPipeSegment", "chw_b3", "chw_pipe", 9.0, 11.2, 2.6, 2.0, 0.2, 0.1),
+            ("IfcPipeSegment", "chw_b4", "chw_pipe", 9.0, 12.0, 2.6, 2.0, 0.2, 0.1),
+        ]
+    )
+    _build_mep_test_ifc(low_cov, segs_low_cov)
+    _add_racks(low_cov, rack_ys)
+    err_cov = DeliverablePackager._check_ifc_mep_segments(low_cov, require_all_services=True)
+    assert err_cov is not None
+    assert "service 'chw_pipe' covers only" in err_cov
+    assert ">= 80% required" in err_cov
+
+    # Cas 3 : 3 services à 7 segments couvrant 100 % des 6 racks sans collision => None
+    full_ok = tmp_path / "full_ok.ifc"
+    segs_full = (
+        _service_tree("IfcCableCarrierSegment", "tray", "cable_tray", 3.6, rack_ys)
+        + _service_tree("IfcBuildingElementProxy", "bus", "busway", 3.0, rack_ys)
+        + _service_tree("IfcPipeSegment", "chw", "chw_pipe", 2.6, rack_ys)
+    )
+    _build_mep_test_ifc(full_ok, segs_full)
+    _add_racks(full_ok, rack_ys)
+    assert DeliverablePackager._check_ifc_mep_segments(full_ok, require_all_services=True) is None

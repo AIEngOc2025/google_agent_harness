@@ -736,3 +736,31 @@ contrôleur et du vérificateur reste donc non démontrée.
 - **Progression mesurée sur `gemma4:26b` (`data-hall-mep-routing`, 0 \$ quota IA)** :
   - Passage de `ERR_VALIDATE` (`72` → `310` violations EXPRESS) et `ERR_NO_SUBMISSION` → exécution à froid `valid: 1.0`, `routed_length` corrigé de `180 000 000 mm` → `690 000 mm`, puis avec le support multimodal `inspect_image` (`03da821`, `55 passed, 2 skipped`) : **`violation_rate = 0.0`**, **`clash_count = 1`** (`11 935` → `1`), **`100 %` des `6` rangées `A–F` et `22` `CRAH-*` desservies**, `min_tray_busway_separation_mm = 350.0 mm`.
   - Reste uniquement `1` clash et la jonction des `5` branches par service ; suite prévue sur `harness-gemini38-4specialties` (`google/gemini-3.8-flash`).
+
+---
+
+## Addendum technique — 19 décembre 2026
+
+### Convergence des gates IFC4 MEP sur `data-hall-mep-routing` (`gemma4:26b`, 0 \$ quota IA)
+
+- **Blocage externe API Gemini** : `harness-gemini38-4specialties` a atteint le quota journalier Free Tier (`GenerateRequestsPerDayPerProjectPerModel-FreeTier`, `20` requêtes/jour pour `gemini-3.8-flash`).
+- **Série d'améliorations (`d0ede78` → `0580b22` → `d85a620` → `3d91c38`)** :
+  - `d0ede78` : préchargement automatique de `A-101.png` / `A-301.png` en Phase 1 (`_select_preload_images`), audit multi-services (`components == 1`, jeu `cable_tray <-> busway >= 300 mm`).
+  - `0580b22` : `phase1_max_calls=6` dans [`scripts/run_kaggle_gpu_gemma4.py`](../scripts/run_kaggle_gpu_gemma4.py).
+  - `d85a620` : priorité libellé/`Pset` pour `busway`, agrégation multi-services avec `closest gap=(dist, dx, dy, dz)` et injonction explicite d'appel outil sur `deliverable_gate`.
+  - `3d91c38` : bande verticale `[2600, 4300] mm` et détection locale de collisions dures (`> 2 mm`) inter-services et MEP vs structure/équipements.
+
+| Métrique (`data-hall-mep-routing`, `gemma4:26b`) | `d85a620` (graphe agrégé) | `3d91c38` (bande `Z` + clash) | Évolution |
+|---|---:|---:|---|
+| Appels Phase 1 + Phase 2 | `6 + 69 = 75` | **`6 + 39 = 45`** | **`-40 %`** |
+| `valid` | `1.0` | **`1.0`** | Stable |
+| `violation_rate` | `0.1538` (`clear_height: 12`) | **`0.0`** (`0` règle violée) | **Résolu** |
+| `clash_count` | `106` | **`1`** | **`-99,1 %`** |
+| `clash_density / 100 m` | `17.85` | **`0.20`** | **`-98,9 %`** |
+| `components_per_service` | `{1, 1, 1}` | **`{1, 1, 1}`** | Stable |
+| `min_tray_busway_separation_mm` | `2900.0` | **`300.0`** | Conforme exact |
+| `gate_2_connectivity` | **`passed: true`** (`1.0` A–F) | `passed: false` (`chw_pipe` = `3` segs, rangée `F`) | À verrouiller |
+
+- **Verrouillage ajouté (`min_segments_per_service=6` + couverture racks XY)** :
+  - Signature étendue de `_check_ifc_mep_segments(ifc_path, require_all_services=False, min_segments_per_service=6)` dans [`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py).
+  - Ajout d'un contrôle de couverture XY `>= 80 %` (`dx <= 2500 mm` et `dy <= 2500 mm`) sur les `IfcFurniture` modélisés lorsque `>= 4` racks sont présents, afin d'éliminer les réseaux partiels (ex. `chw_pipe` limité à 3 segments / 2 rangées).

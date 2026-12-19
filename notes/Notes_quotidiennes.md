@@ -926,3 +926,22 @@ variantes.
   - **`unserved_rows = {}` & `unreached_consumers = []`** (**`100 %`** des `6` rangées `A–F` et des `22` `CRAH-*` couvertes).
   - Reste uniquement : `1` clash et la jonction des `5` branches en `1` composant connexe (`inspected_files: []`, `gemma4:26b` n'ayant pas appelé `inspect_image` en Phase 1).
 - **Prochaine étape** : tester `harness-gemini38-4specialties` (`google/gemini-3.8-flash`) sur ce harnais stabilisé (`03da821`).
+
+---
+
+# Note quotidienne – 19 décembre 2026
+
+## Percée `gate_2_connectivity`, `violation_rate: 0.0` & `clash_count: 1` (`gemma4:26b`, `data-hall-mep-routing`)
+
+- **Contexte & quota Gemini** : `harness-gemini38-4specialties` a heurté le quota journalier Free Tier (`GenerateRequestsPerDayPerProjectPerModel-FreeTier`, limite `20` requêtes/jour pour `gemini-3.8-flash`). Les itérations de durcissement ont été menées sur GPU Kaggle `harness-gpu-gemma4-test` (`gemma4:26b`, `0 $` quota IA).
+- **Itérations de gates locales (`d0ede78`, `0580b22`, `d85a620`)** :
+  - `d0ede78` : audit multi-services par réseau (`>= 3` segments, `components == 1`, séparation `cable_tray <-> busway >= 300 mm`) + préchargement automatique de `A-101.png` / `A-301.png` en Phase 1 (`57 passed, 2 skipped` + `13 passed`).
+  - `0580b22` : plafonnement `phase1_max_calls=6` dans [`scripts/run_kaggle_gpu_gemma4.py`](../scripts/run_kaggle_gpu_gemma4.py) pour libérer du temps de Phase 2.
+  - `d85a620` : priorité aux libellés/Pset pour `busway`, agrégation de toutes les erreurs MEP avec écart inter-composantes `closest gap=(dist, dx, dy, dz)` et injonction d'action outil sur `deliverable_gate` (`59 passed, 2 skipped` + `13 passed`).
+  - **Résultat `d85a620` (`RETURNCODE: 0`, `6` P1 + `69` P2)** : **premier `gate_2_connectivity.passed: true`** (`100 %` couverture `A–F` sur les 3 services, `22/22` `CRAH-*`, `components_per_service: {1, 1, 1}`, `min_tray_busway_separation_mm: 2900.0`, `clash_count: 106`, `clear_height: 12`).
+- **Garde-fou bande `Z` & collisions locales (`3d91c38`, `60 passed, 2 skipped` + `13 passed`)** :
+  - Ajout dans `_check_ifc_mep_segments` ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py)) de la bande verticale aérienne `[2600, 4300] mm` et de la détection locale de collisions dures (`> 2 mm`) inter-services et MEP vs structure/équipements.
+  - **Résultat `3d91c38` (`RETURNCODE: 0`, `6` P1 + `39` P2 = `45` appels, `-40 %`)** : **`valid: 1.0`**, **`violation_rate: 0.0`**, **`clash_count: 1`** (`-99,1 %`), `clash_density: 0.20 / 100 m`, `components_per_service: {1, 1, 1}`, `min_tray_busway_separation_mm: 300.0`.
+  - Écart résiduel : `chw_pipe` limité à `3` segments (`48 m`), rangée `F` non couverte par `cable_tray`/`busway` (`9` segments chacun) et `1` micro-clash contre un obstacle réel du grader.
+- **Durcissement courant (`min_segments_per_service=6` & couverture racks)** :
+  - Seuil minimal relevé de `3` à **`6` segments par service** et vérification de **couverture XY `>= 80 %` (`<= 2500 mm`)** des `IfcFurniture` modélisés (`>= 4` racks) dans `_check_ifc_mep_segments` ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py)).

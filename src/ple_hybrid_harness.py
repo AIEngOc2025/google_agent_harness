@@ -567,11 +567,13 @@ class DeliverablePackager:
 
     @staticmethod
     def _check_ifc_mep_segments(
-        ifc_path: Path, require_all_services: bool = False
+        ifc_path: Path,
+        require_all_services: bool = False,
+        min_segments_per_service: int = 6,
     ) -> Optional[str]:
         """
-        @definition : Vérifie qu'un IFC MEP contient des segments valides, connexes par service et séparés >= 300 mm.
-        @args/params : ifc_path (Path) - fichier .ifc ; require_all_services (bool) - exige les 3 services.
+        @definition : Vérifie qu'un IFC MEP contient des segments valides, connexes par service, dans la bande Z libre et sans collision.
+        @args/params : ifc_path (Path) - fichier .ifc ; require_all_services (bool) - exige les 3 services ; min_segments_per_service (int) - minimum de segments par service (défaut 6).
         @return : Optional[str] - message d'erreur bloquant, sinon None.
         """
         try:
@@ -681,10 +683,10 @@ class DeliverablePackager:
                     str, List[Tuple[str, Tuple[float, float, float, float, float, float]]]
                 ] = {}
                 for svc, ents in services_present.items():
-                    if len(ents) < 3:
+                    if len(ents) < min_segments_per_service:
                         mep_issues.append(
                             f"service '{svc}' has only {len(ents)} segment(s) "
-                            "(minimum 3 connected trunk/branch segments required)"
+                            f"(minimum {min_segments_per_service} connected trunk/branch segments required)"
                         )
                     named_boxes: List[
                         Tuple[str, Tuple[float, float, float, float, float, float]]
@@ -733,6 +735,34 @@ class DeliverablePackager:
                             f"overhead Z band [2600, 4300] mm (observed z=[{min_z:.0f}, {max_z:.0f}] mm; "
                             "keep all horizontal runs >= 2600 mm headroom and <= 4300 mm below ceiling/sprinklers)"
                         )
+
+                # Contrôle de couverture XY (>= 80 %) des racks modélisés lorsque >= 4 racks existent
+                rack_boxes = [
+                    b
+                    for b in (
+                        DeliverablePackager._extract_entity_aabb_mm(r, unit_to_mm)
+                        for r in model.by_type("IfcFurniture")
+                    )
+                    if b is not None
+                ]
+                if len(rack_boxes) >= 4:
+                    for svc, boxes in service_aabbs.items():
+                        covered = 0
+                        for rb in rack_boxes:
+                            if any(
+                                dx <= 2500.0 and dy <= 2500.0
+                                for _, dx, dy, _ in (
+                                    DeliverablePackager._aabb_axis_gaps_mm(rb, sb)
+                                    for sb in boxes
+                                )
+                            ):
+                                covered += 1
+                        cov_ratio = covered / len(rack_boxes)
+                        if cov_ratio < 0.80:
+                            mep_issues.append(
+                                f"service '{svc}' covers only {cov_ratio * 100:.0f}% "
+                                "of modeled racks within 2500 mm XY (>= 80% required)"
+                            )
 
                 tray_boxes = service_aabbs.get("cable_tray", [])
                 bus_boxes = service_aabbs.get("busway", [])
