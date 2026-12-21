@@ -1145,3 +1145,120 @@ def test_hooks_enforce_example_ifc_body_geometry_and_site_pset(
     _write_contract_ifc(model_ifc, body_on_building=True, include_site_pset=True)
     assert hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path) is None
     assert hooks.run_pre_finish() == []
+
+
+def test_hooks_enforce_building_pset_properties_and_site_keys(
+    tmp_path: Path,
+) -> None:
+    """
+    @definition : Vérifie que les hooks bloquent les clés manquantes sur IfcBuilding (DCD_Layout.*) et IfcSite (DCD_Networks.*).
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    import ifcopenshell
+    import ifcopenshell.api
+    import numpy as np
+    from src.ple_hybrid_harness import (
+        DeliverablePackager,
+        HardConstraintGateVerifier,
+        build_default_hooks,
+    )
+
+    pytest.importorskip("ifcopenshell")
+
+    def _write_full_ifc(
+        target: Path, bldg_props: dict, site_props: dict
+    ) -> None:
+        model = ifcopenshell.file(schema="IFC4")
+        proj = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcProject", name="P"
+        )
+        ifcopenshell.api.run(
+            "unit.assign_unit", model, length={"is_metric": True, "raw": "METRE"}
+        )
+        site = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcSite", name="S"
+        )
+        bldg = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcBuilding", name="DH_P1"
+        )
+        ifcopenshell.api.run(
+            "aggregate.assign_object", model, products=[site], relating_object=proj
+        )
+        ifcopenshell.api.run(
+            "aggregate.assign_object", model, products=[bldg], relating_object=site
+        )
+        ctx = ifcopenshell.api.run("context.add_context", model, context_type="Model")
+        body = ifcopenshell.api.run(
+            "context.add_context",
+            model,
+            context_type="Model",
+            context_identifier="Body",
+            target_view="MODEL_VIEW",
+            parent=ctx,
+        )
+        rep = ifcopenshell.api.run(
+            "geometry.add_slab_representation",
+            model,
+            context=body,
+            depth=6.0,
+            polyline=[(0.0, 0.0), (10.0, 0.0), (10.0, 8.0), (0.0, 8.0)],
+        )
+        ifcopenshell.api.run(
+            "geometry.assign_representation", model, product=bldg, representation=rep
+        )
+        ifcopenshell.api.run(
+            "geometry.edit_object_placement", model, product=bldg, matrix=np.eye(4)
+        )
+        ps_b = ifcopenshell.api.run(
+            "pset.add_pset", model, product=bldg, name="DCD_Layout"
+        )
+        ifcopenshell.api.run("pset.edit_pset", model, pset=ps_b, properties=bldg_props)
+        ps_s = ifcopenshell.api.run(
+            "pset.add_pset", model, product=site, name="DCD_Networks"
+        )
+        ifcopenshell.api.run("pset.edit_pset", model, pset=ps_s, properties=site_props)
+        model.write(str(target))
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir(parents=True)
+    _write_full_ifc(
+        docs_dir / "example.ifc",
+        bldg_props={"LayoutId": "DH_P1", "LayoutType": "data_hall", "Phase": "1"},
+        site_props={"roads": "[]", "mv": "[]"},
+    )
+
+    sub_dir = tmp_path / "submission"
+    sub_dir.mkdir(parents=True)
+    model_ifc = sub_dir / "model.ifc"
+    model_ifc.write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+
+    packager = DeliverablePackager(
+        tmp_path, initial_files={"docs/example.ifc", "submission/model.ifc"}
+    )
+    verifier = HardConstraintGateVerifier(tmp_path / ".ple_scratch")
+    hooks = build_default_hooks(packager, verifier, tmp_path / ".ple_scratch")
+
+    # Cas 1 : DCD_Layout.Phase absent sur DH_P1 et mv absent sur DCD_Networks
+    _write_full_ifc(
+        model_ifc,
+        bldg_props={"LayoutId": "DH_P1", "LayoutType": "data_hall"},
+        site_props={"roads": "[]"},
+    )
+    post_note = hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path)
+    assert post_note is not None and "[HOOK_AUDIT]" in post_note
+    assert "DCD_Layout.Phase" in post_note
+    assert "mv" in post_note
+
+    blockers = hooks.run_pre_finish()
+    assert len(blockers) == 1
+    assert blockers[0]["action"] == "deliverable_gate"
+
+    # Cas 2 : toutes les propriétés présentes => OK
+    _write_full_ifc(
+        model_ifc,
+        bldg_props={"LayoutId": "DH_P1", "LayoutType": "data_hall", "Phase": "1"},
+        site_props={"roads": "[]", "mv": "[]"},
+    )
+    assert hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path) is None
+    assert hooks.run_pre_finish() == []

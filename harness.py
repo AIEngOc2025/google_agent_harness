@@ -351,6 +351,29 @@ def _select_preload_images(
     return candidates[:max(0, max_images)]
 
 
+def _load_ifc_contract_snippet(
+    work_dir: Path, rel_paths: List[str], max_bytes: int = 12000
+) -> Optional[tuple[str, str]]:
+    """
+    @definition : Charge automatiquement ifc_contract.md (<= max_bytes) pour l'injecter en Phase 1 et Phase 2.
+    @args/params : work_dir (Path), rel_paths (List[str]), max_bytes (int) - taille maximale autorisée.
+    @return : Optional[tuple[str, str]] - (chemin relatif, contenu texte) ou None si absent/trop volumineux.
+    """
+    matches = [p for p in sorted(rel_paths) if Path(p).name.lower() == "ifc_contract.md"]
+    if not matches:
+        return None
+    # Prioriser docs/ifc_contract.md si plusieurs fichiers portent ce nom
+    matches.sort(key=lambda p: (0 if p.lower() == "docs/ifc_contract.md" else 1, p))
+    rel_contract = matches[0]
+    contract_path = work_dir / rel_contract
+    try:
+        if not contract_path.is_file() or contract_path.stat().st_size > max_bytes:
+            return None
+        return (rel_contract, contract_path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+
+
 def _build_multimodal_user_message(images: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     @definition : construit un message utilisateur OpenAI contenant texte + blocs image_url base64
@@ -1052,6 +1075,18 @@ async def run_bi_model_agent(
         t for t in all_tools if t["function"]["name"] in EXPLORATION_TOOL_NAMES
     ]
 
+    # Précharger automatiquement docs/ifc_contract.md si présent et compact (<= 12 Ko)
+    contract_preload = (
+        _load_ifc_contract_snippet(work_dir, rel_paths) if local_exists else None
+    )
+    contract_block = ""
+    if contract_preload is not None:
+        rel_contract, contract_text = contract_preload
+        memory.record_file(rel_contract)
+        memory.save()
+        contract_block = f"\n\n[CONTRAT IFC PRÉCHARGÉ : {rel_contract}]\n{contract_text}"
+    p1_instruction = f"{instruction}{contract_block}"
+
     # Phase 1 : lecture initiale et extraction structurée par le modèle rapide
     p1_cap = max(1, min(phase1_max_calls, max_calls // 3))
     p1_messages: List[Dict[str, Any]] = [
@@ -1062,7 +1097,7 @@ async def run_bi_model_agent(
                 f"Inventaire initial :\n{json.dumps(project_index, indent=2)}"
             ),
         },
-        {"role": "user", "content": instruction},
+        {"role": "user", "content": p1_instruction},
     ]
 
     # Précharger automatiquement les planches visuelles clés (A-101, A-301) si workspace image-only
@@ -1104,7 +1139,7 @@ async def run_bi_model_agent(
         parts = list(multimodal_user.get("content", []))
         p1_messages[1] = {
             "role": "user",
-            "content": [{"type": "text", "text": f"{instruction}{extra_note}"}]
+            "content": [{"type": "text", "text": f"{p1_instruction}{extra_note}"}]
             + parts[1:],
         }
 
@@ -1211,7 +1246,7 @@ async def run_bi_model_agent(
         {
             "role": "user",
             "content": (
-                f"Énoncé de la tâche :\n{instruction}\n\n"
+                f"Énoncé de la tâche :\n{instruction}{contract_block}\n\n"
                 f"Synthèse structurée Phase 1 :\n{exploration_summary or '(aucune)'}\n\n"
                 f"{memory.to_prompt_summary()}"
             ),

@@ -370,30 +370,88 @@ class DeliverablePackager:
                         "(not only on IfcBuildingStorey)"
                     )
 
-            # B. Parité des Psets attachés aux IfcSite de référence (ex. DCD_Networks)
-            def _site_pset_names(m: Any) -> Set[str]:
-                names: Set[str] = set()
-                for site in m.by_type("IfcSite"):
-                    for rel in getattr(site, "IsDefinedBy", ()) or ():
-                        pdef = getattr(rel, "RelatingPropertyDefinition", None)
-                        if (
-                            pdef is not None
-                            and hasattr(pdef, "is_a")
-                            and pdef.is_a("IfcPropertySet")
-                        ):
-                            pname = getattr(pdef, "Name", None)
-                            if pname:
-                                names.add(str(pname))
-                return names
+            # B. Parité des Psets et propriétés sur IfcSite et IfcBuilding (ex. DCD_Networks, DCD_Layout)
+            def _entity_pset_schema(entity: Any) -> Dict[str, Set[str]]:
+                schema: Dict[str, Set[str]] = {}
+                for rel in getattr(entity, "IsDefinedBy", ()) or ():
+                    pdef = getattr(rel, "RelatingPropertyDefinition", None)
+                    if (
+                        pdef is not None
+                        and hasattr(pdef, "is_a")
+                        and pdef.is_a("IfcPropertySet")
+                    ):
+                        pname = getattr(pdef, "Name", None)
+                        if not pname:
+                            continue
+                        key = str(pname)
+                        props = schema.setdefault(key, set())
+                        for prop in getattr(pdef, "HasProperties", ()) or ():
+                            prop_name = getattr(prop, "Name", None)
+                            if prop_name:
+                                props.add(str(prop_name))
+                return schema
 
-            ref_site_psets = _site_pset_names(ref_model)
-            if ref_site_psets:
-                actual_site_psets = _site_pset_names(model)
-                missing_psets = sorted(ref_site_psets - actual_site_psets)
+            def _merge_pset_schemas(entities: List[Any]) -> Dict[str, Set[str]]:
+                merged: Dict[str, Set[str]] = {}
+                for ent in entities:
+                    for pname, pkeys in _entity_pset_schema(ent).items():
+                        merged.setdefault(pname, set()).update(pkeys)
+                return merged
+
+            ref_site_schema = _merge_pset_schemas(list(ref_model.by_type("IfcSite")))
+            if ref_site_schema:
+                actual_site_schema = _merge_pset_schemas(list(model.by_type("IfcSite")))
+                missing_psets = sorted(set(ref_site_schema) - set(actual_site_schema))
                 if missing_psets:
                     issues.append(
                         f"{ifc_path.name}: IfcSite missing required Pset(s) from "
                         f"{reference_ifc.name}: {', '.join(missing_psets)}"
+                    )
+                for pname, req_keys in sorted(ref_site_schema.items()):
+                    if pname not in actual_site_schema or not req_keys:
+                        continue
+                    missing_keys = sorted(req_keys - actual_site_schema[pname])
+                    if missing_keys:
+                        issues.append(
+                            f"{ifc_path.name}: IfcSite Pset '{pname}' missing required "
+                            f"properties from {reference_ifc.name}: {', '.join(missing_keys)}"
+                        )
+
+            # C. Parité Pset/propriétés communes à tous les IfcBuilding de la référence
+            ref_bldgs = list(ref_model.by_type("IfcBuilding"))
+            ref_bldg_common: Dict[str, Set[str]] = {}
+            if ref_bldgs:
+                bldg_schemas = [_entity_pset_schema(b) for b in ref_bldgs]
+                common_psets = set.intersection(*(set(s) for s in bldg_schemas))
+                for pname in sorted(common_psets):
+                    common_keys = set.intersection(*(s[pname] for s in bldg_schemas))
+                    ref_bldg_common[pname] = common_keys
+            if ref_bldg_common:
+                missing_bldg_props: List[str] = []
+                for bldg in model.by_type("IfcBuilding"):
+                    bname = str(
+                        getattr(bldg, "Name", None) or f"IfcBuilding#{bldg.id()}"
+                    )
+                    actual_bldg_schema = _entity_pset_schema(bldg)
+                    bldg_gaps: List[str] = []
+                    for pname, req_keys in sorted(ref_bldg_common.items()):
+                        if pname not in actual_bldg_schema:
+                            bldg_gaps.append(pname)
+                        else:
+                            m_keys = sorted(req_keys - actual_bldg_schema[pname])
+                            if m_keys:
+                                bldg_gaps.append(
+                                    f"{pname}.{', '.join(m_keys)}"
+                                )
+                    if bldg_gaps:
+                        missing_bldg_props.append(
+                            f"{bname}({'; '.join(bldg_gaps)})"
+                        )
+                if missing_bldg_props:
+                    issues.append(
+                        f"{ifc_path.name}: IfcBuilding missing required Pset/properties from "
+                        f"{reference_ifc.name}: {'; '.join(missing_bldg_props[:6])}; "
+                        "use pset.add_pset + pset.edit_pset on every IfcBuilding"
                     )
         except Exception:
             return issues
@@ -1611,6 +1669,7 @@ def build_default_hooks(
         if (
             "missing tessellatable Body geometry" in joined
             or "missing required Pset" in joined
+            or "missing required properties" in joined
         ):
             hint += (
                 " Indice contrat IFC : inspecte docs/ifc_contract.md et docs/example.ifc ; "

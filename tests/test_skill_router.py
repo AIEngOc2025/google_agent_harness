@@ -952,3 +952,74 @@ def test_create_completion_fails_fast_on_daily_quota_429(
             )
         )
     assert client.calls == 1
+
+
+def test_phase1_and_phase2_preload_ifc_contract_md(tmp_path: Path) -> None:
+    """
+    @definition : Vérifie le préchargement automatique de docs/ifc_contract.md en Phase 1 et Phase 2.
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    from harness import run_bi_model_agent
+    from src.working_memory import WorkingMemory
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir(parents=True)
+    contract_text = "Use METRE and DCD_Layout.LayoutId on every IfcBuilding."
+    (docs_dir / "ifc_contract.md").write_text(contract_text, encoding="utf-8")
+
+    class ContractSpyClient:
+        def __init__(self) -> None:
+            self.recorded_messages: List[List[Dict[str, Any]]] = []
+            self.calls = 0
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **kwargs: Any) -> Any:
+            self.recorded_messages.append(json.loads(json.dumps(kwargs["messages"])))
+            idx = self.calls
+            self.calls += 1
+            if idx == 0:
+                msg = ScriptedMessage(content="DISCIPLINE: civil\nContrat lu.")
+            elif idx == 1:
+                msg = ScriptedMessage(
+                    call={
+                        "id": "p2_write",
+                        "type": "function",
+                        "function": {
+                            "name": "write_file",
+                            "arguments": json.dumps(
+                                {
+                                    "path": "result.json",
+                                    "content": json.dumps({"ok": True}),
+                                }
+                            ),
+                        },
+                    },
+                    content=None,
+                )
+            else:
+                msg = ScriptedMessage(content="Terminé.")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=msg, finish_reason="stop")],
+                usage=None,
+            )
+
+    client = ContractSpyClient()
+    res = asyncio.run(
+        run_bi_model_agent(
+            session=SyntheticSession(tmp_path, "Build site model IFC."),
+            client=client,
+            max_calls=20,
+        )
+    )
+    assert res["phase1_calls"] == 1
+    p1_user = str(client.recorded_messages[0][1]["content"])
+    p2_user = str(client.recorded_messages[1][1]["content"])
+    assert "[CONTRAT IFC PRÉCHARGÉ : docs/ifc_contract.md]" in p1_user
+    assert "DCD_Layout.LayoutId" in p1_user
+    assert "[CONTRAT IFC PRÉCHARGÉ : docs/ifc_contract.md]" in p2_user
+    assert "DCD_Layout.LayoutId" in p2_user
+
+    mem = WorkingMemory(tmp_path)
+    mem.load()
+    assert "docs/ifc_contract.md" in mem.data["inspected_files"]
