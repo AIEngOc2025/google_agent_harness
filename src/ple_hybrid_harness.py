@@ -313,11 +313,76 @@ class DeliverablePackager:
         return None
 
     @staticmethod
+    def _extract_footprint_area_m2(
+        entity: Any, unit_to_m: float = 1.0
+    ) -> Optional[float]:
+        """
+        @definition : Calcule l'aire d'emprise au sol (m2) de la représentation Body d'une entité IFC4.
+        @args/params : entity (Any) - entité IfcBuilding ; unit_to_m (float) - facteur vers mètres.
+        @return : Optional[float] - aire d'emprise en m2 ou None si absente.
+        """
+        rep = getattr(entity, "Representation", None)
+        area_m2 = 0.0
+        if rep is not None:
+            raw_items: List[Any] = []
+            for shape_rep in getattr(rep, "Representations", ()) or ():
+                for item in getattr(shape_rep, "Items", ()) or ():
+                    if hasattr(item, "is_a") and item.is_a("IfcMappedItem"):
+                        src = getattr(item, "MappingSource", None)
+                        mapped = getattr(src, "MappedRepresentation", None) if src else None
+                        for sub in getattr(mapped, "Items", ()) or ():
+                            raw_items.append(sub)
+                    else:
+                        raw_items.append(item)
+
+            scale2 = unit_to_m * unit_to_m
+            for item in raw_items:
+                swept = getattr(item, "SweptArea", None)
+                if swept is None:
+                    continue
+                if hasattr(swept, "is_a") and swept.is_a("IfcRectangleProfileDef"):
+                    xdim = float(getattr(swept, "XDim", 0.0) or 0.0)
+                    ydim = float(getattr(swept, "YDim", 0.0) or 0.0)
+                    area_m2 += abs(xdim * ydim) * scale2
+                elif hasattr(swept, "is_a") and swept.is_a("IfcCircleProfileDef"):
+                    rad = float(getattr(swept, "Radius", 0.0) or 0.0)
+                    area_m2 += math.pi * rad * rad * scale2
+                else:
+                    outer = getattr(swept, "OuterCurve", None)
+                    pts_obj = getattr(outer, "Points", None) if outer is not None else None
+                    coord_list = getattr(pts_obj, "CoordList", pts_obj) if pts_obj is not None else None
+                    pts_2d: List[Tuple[float, float]] = []
+                    if isinstance(coord_list, (list, tuple)):
+                        for pt in coord_list:
+                            coords = getattr(pt, "Coordinates", pt)
+                            if isinstance(coords, (list, tuple)) and len(coords) >= 2:
+                                pts_2d.append((float(coords[0]), float(coords[1])))
+                    if len(pts_2d) >= 3:
+                        # Formule du lacet (shoelace) pour l'aire exacte du polygone 2D
+                        shoelace = sum(
+                            pts_2d[i][0] * pts_2d[(i + 1) % len(pts_2d)][1]
+                            - pts_2d[(i + 1) % len(pts_2d)][0] * pts_2d[i][1]
+                            for i in range(len(pts_2d))
+                        )
+                        area_m2 += abs(shoelace) * 0.5 * scale2
+
+        if area_m2 > 0.0:
+            return area_m2
+
+        # Repli via la boîte englobante XY si aucun profil SweptArea exploitable
+        aabb = DeliverablePackager._extract_entity_aabb_mm(entity, unit_to_m * 1000.0)
+        if aabb is not None:
+            fallback = ((aabb[3] - aabb[0]) * (aabb[4] - aabb[1])) / 1_000_000.0
+            if fallback > 0.0:
+                return fallback
+        return None
+
+    @staticmethod
     def _check_ifc_reference_contract(
         ifc_path: Path, reference_ifc: Path
     ) -> List[str]:
         """
-        @definition : Vérifie la parité géométrique (Body tessellable IfcBuilding) et des Psets IfcSite face à un IFC de référence.
+        @definition : Vérifie la parité géométrique (Body IfcBuilding), des Psets/propriétés et la cohérence GFA face à une référence.
         @args/params : ifc_path (Path) - IFC livré ; reference_ifc (Path) - IFC de référence (ex. docs/example.ifc).
         @return : List[str] - anomalies de contrat détectées (vide si conforme).
         """
@@ -452,6 +517,61 @@ class DeliverablePackager:
                         f"{ifc_path.name}: IfcBuilding missing required Pset/properties from "
                         f"{reference_ifc.name}: {'; '.join(missing_bldg_props[:6])}; "
                         "use pset.add_pset + pset.edit_pset on every IfcBuilding"
+                    )
+
+            # D. Cohérence GFA déclarée vs mesurée (nb_IfcBuildingStorey * aire_emprise_Body)
+            unit_to_m = (
+                0.001
+                if DeliverablePackager._get_ifc_length_unit(ifc_path) == "MILLIMETRE"
+                else 1.0
+            )
+            gfa_keys = ("gfam2", "gfa_m2", "grossfloorarea", "gross_floor_area")
+            for bldg in model.by_type("IfcBuilding"):
+                declared_gfa: Optional[float] = None
+                for rel in getattr(bldg, "IsDefinedBy", ()) or ():
+                    pdef = getattr(rel, "RelatingPropertyDefinition", None)
+                    if (
+                        pdef is None
+                        or not hasattr(pdef, "is_a")
+                        or not pdef.is_a("IfcPropertySet")
+                    ):
+                        continue
+                    for prop in getattr(pdef, "HasProperties", ()) or ():
+                        pname = str(getattr(prop, "Name", "") or "").lower()
+                        if pname not in gfa_keys:
+                            continue
+                        nom_val = getattr(prop, "NominalValue", None)
+                        raw_val = getattr(nom_val, "wrappedValue", nom_val) if nom_val is not None else None
+                        if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+                            if float(raw_val) > 0.0:
+                                declared_gfa = float(raw_val)
+                                break
+                    if declared_gfa is not None:
+                        break
+                if declared_gfa is None:
+                    continue
+                footprint_m2 = DeliverablePackager._extract_footprint_area_m2(
+                    bldg, unit_to_m=unit_to_m
+                )
+                if footprint_m2 is None or footprint_m2 <= 0.0:
+                    continue
+                storey_count = 0
+                for rel_agg in getattr(bldg, "IsDecomposedBy", ()) or ():
+                    for obj in getattr(rel_agg, "RelatedObjects", ()) or ():
+                        if hasattr(obj, "is_a") and obj.is_a("IfcBuildingStorey"):
+                            storey_count += 1
+                n_storeys = max(1, storey_count)
+                measured_gfa = footprint_m2 * n_storeys
+                if abs(declared_gfa - measured_gfa) / max(declared_gfa, 1e-6) > 0.05:
+                    bname = str(
+                        getattr(bldg, "Name", None) or f"IfcBuilding#{bldg.id()}"
+                    )
+                    issues.append(
+                        f"{ifc_path.name}: IfcBuilding '{bname}' GFA mismatch "
+                        f"(declared {declared_gfa:.1f} m2 vs measured {measured_gfa:.1f} m2 = "
+                        f"{n_storeys} storey(s) x {footprint_m2:.1f} m2 footprint; "
+                        f"add matching IfcBuildingStorey entities under '{bname}' "
+                        "or align footprint/GfaM2 per docs/ifc_contract.md)"
                     )
         except Exception:
             return issues
@@ -1670,6 +1790,7 @@ def build_default_hooks(
             "missing tessellatable Body geometry" in joined
             or "missing required Pset" in joined
             or "missing required properties" in joined
+            or "GFA mismatch" in joined
         ):
             hint += (
                 " Indice contrat IFC : inspecte docs/ifc_contract.md et docs/example.ifc ; "

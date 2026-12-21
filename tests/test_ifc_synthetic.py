@@ -1262,3 +1262,116 @@ def test_hooks_enforce_building_pset_properties_and_site_keys(
     )
     assert hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path) is None
     assert hooks.run_pre_finish() == []
+
+
+def test_hooks_enforce_building_gfa_consistency(tmp_path: Path) -> None:
+    """
+    @definition : Vérifie que les hooks détectent un écart entre GfaM2 déclaré et (nb_IfcBuildingStorey * emprise).
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    import ifcopenshell
+    import ifcopenshell.api
+    import numpy as np
+    from src.ple_hybrid_harness import (
+        DeliverablePackager,
+        HardConstraintGateVerifier,
+        build_default_hooks,
+    )
+
+    pytest.importorskip("ifcopenshell")
+
+    def _write_gfa_ifc(target: Path, declared_gfa: float, n_storeys: int) -> None:
+        model = ifcopenshell.file(schema="IFC4")
+        proj = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcProject", name="P"
+        )
+        ifcopenshell.api.run(
+            "unit.assign_unit", model, length={"is_metric": True, "raw": "METRE"}
+        )
+        site = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcSite", name="S"
+        )
+        bldg = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcBuilding", name="DH1"
+        )
+        ifcopenshell.api.run(
+            "aggregate.assign_object", model, products=[site], relating_object=proj
+        )
+        ifcopenshell.api.run(
+            "aggregate.assign_object", model, products=[bldg], relating_object=site
+        )
+        storeys = [
+            ifcopenshell.api.run(
+                "root.create_entity",
+                model,
+                ifc_class="IfcBuildingStorey",
+                name=f"L{idx + 1}",
+            )
+            for idx in range(n_storeys)
+        ]
+        ifcopenshell.api.run(
+            "aggregate.assign_object", model, products=storeys, relating_object=bldg
+        )
+        ctx = ifcopenshell.api.run("context.add_context", model, context_type="Model")
+        body = ifcopenshell.api.run(
+            "context.add_context",
+            model,
+            context_type="Model",
+            context_identifier="Body",
+            target_view="MODEL_VIEW",
+            parent=ctx,
+        )
+        # Emprise exacte : 100.0 x 45.5 m = 4550.0 m2
+        rep = ifcopenshell.api.run(
+            "geometry.add_slab_representation",
+            model,
+            context=body,
+            depth=6.0,
+            polyline=[(0.0, 0.0), (100.0, 0.0), (100.0, 45.5), (0.0, 45.5)],
+        )
+        ifcopenshell.api.run(
+            "geometry.assign_representation", model, product=bldg, representation=rep
+        )
+        ifcopenshell.api.run(
+            "geometry.edit_object_placement", model, product=bldg, matrix=np.eye(4)
+        )
+        ps_b = ifcopenshell.api.run(
+            "pset.add_pset", model, product=bldg, name="DCD_Layout"
+        )
+        ifcopenshell.api.run(
+            "pset.edit_pset",
+            model,
+            pset=ps_b,
+            properties={"GfaM2": declared_gfa},
+        )
+        model.write(str(target))
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir(parents=True)
+    _write_gfa_ifc(docs_dir / "example.ifc", declared_gfa=4550.0, n_storeys=1)
+
+    sub_dir = tmp_path / "submission"
+    sub_dir.mkdir(parents=True)
+    model_ifc = sub_dir / "model.ifc"
+    model_ifc.write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+
+    packager = DeliverablePackager(
+        tmp_path, initial_files={"docs/example.ifc", "submission/model.ifc"}
+    )
+    verifier = HardConstraintGateVerifier(tmp_path / ".ple_scratch")
+    hooks = build_default_hooks(packager, verifier, tmp_path / ".ple_scratch")
+
+    # Cas 1 : 9100 m2 déclarés avec seulement 1 étage de 4550 m2 => bloqué
+    _write_gfa_ifc(model_ifc, declared_gfa=9100.0, n_storeys=1)
+    post_note = hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path)
+    assert post_note is not None and "[HOOK_AUDIT]" in post_note
+    assert "GFA mismatch" in post_note
+    assert "9100.0" in post_note and "4550.0" in post_note
+    blockers = hooks.run_pre_finish()
+    assert len(blockers) == 1 and blockers[0]["action"] == "deliverable_gate"
+
+    # Cas 2 : 9100 m2 déclarés avec 2 étages (2 x 4550 m2) => OK
+    _write_gfa_ifc(model_ifc, declared_gfa=9100.0, n_storeys=2)
+    assert hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path) is None
+    assert hooks.run_pre_finish() == []
