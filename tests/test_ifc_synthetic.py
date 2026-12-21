@@ -1781,6 +1781,8 @@ def test_hooks_enforce_dcd_networks_geom_and_program_aspect(tmp_path: Path) -> N
     assert post_note is not None and "[HOOK_AUDIT]" in post_note
     assert "road_clear_of_buildings" in post_note
     assert "road 'road_1' crosses 'DH_P1'" in post_note
+    assert "bbox x=" in post_note
+    assert "NEVER route road vertices into building centroids" in post_note
     assert "mv_1" not in post_note
     assert "aspect violation" in post_note
     assert "5.00 > 2.5" in post_note

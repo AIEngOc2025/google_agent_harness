@@ -536,6 +536,11 @@ class DeliverablePackager:
 
         def _parse_pts(raw_pts: Any) -> List[Tuple[float, float]]:
             pts: List[Tuple[float, float]] = []
+            # Prise en charge GeoJSON ({"type": "LineString", "coordinates": [...]})
+            if isinstance(raw_pts, dict) and isinstance(
+                raw_pts.get("coordinates"), (list, tuple)
+            ):
+                raw_pts = raw_pts["coordinates"]
             if isinstance(raw_pts, (list, tuple)):
                 for p in raw_pts:
                     if isinstance(p, (list, tuple)) and len(p) >= 2:
@@ -955,7 +960,7 @@ class DeliverablePackager:
                             continue
                         line = LineString(pts_xy)
                         road_strip = (
-                            line.buffer(width_m / 2.0 - 0.1) if width_m > 0.2 else None
+                            line.buffer(width_m / 2.0) if width_m > 0.0 else None
                         )
                         for bname, poly in bldg_polys:
                             try:
@@ -971,14 +976,19 @@ class DeliverablePackager:
                             except Exception:
                                 continue
                             if center_hit or strip_hit:
+                                minx, miny, maxx, maxy = poly.bounds
                                 road_crossings.append(
-                                    f"road '{road_id}' crosses '{bname}'"
+                                    f"road '{road_id}' crosses '{bname}' "
+                                    f"(bbox x=[{minx:.1f},{maxx:.1f}], "
+                                    f"y=[{miny:.1f},{maxy:.1f}])"
                                 )
                     if road_crossings:
                         issues.append(
                             f"{ifc_path.name}: road_clear_of_buildings violation "
-                            f"({'; '.join(road_crossings[:5])}; route all roads clear "
-                            "of IfcBuilding footprints)"
+                            f"({'; '.join(road_crossings[:5])}; NEVER route road vertices into "
+                            "building centroids — keep road centerlines >= width_m/2 + 1.0 m "
+                            "outside every building bbox in clear corridors, or compute a "
+                            "shortest path on 2D free space with shapely)"
                         )
 
             # G. Vérification programme & parcelle depuis agent_view.json (aspect_max, min_area_m2, parcel)
