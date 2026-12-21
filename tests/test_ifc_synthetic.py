@@ -1506,3 +1506,123 @@ def test_hooks_enforce_building_no_overlap_and_road_clearance(
     )
     assert hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path) is None
     assert hooks.run_pre_finish() == []
+
+
+def test_hooks_enforce_storey_elevations_inside_building_solid(tmp_path: Path) -> None:
+    """
+    @definition : Vérifie que les hooks détectent IfcBuildingStorey.Elevation hors de [zmin, zmax).
+    @args/params : tmp_path (Path) - répertoire temporaire pytest.
+    @return : None
+    """
+    ifcopenshell = pytest.importorskip("ifcopenshell")
+    import ifcopenshell.api
+    import numpy as np
+    from src.ple_hybrid_harness import (
+        DeliverablePackager,
+        HardConstraintGateVerifier,
+        build_default_hooks,
+    )
+
+    def _write_storey_ifc(target: Path, elevs: List[float]) -> None:
+        """
+        @definition : Génère un IFC4 en mètres avec un bâtiment DH_P2 [0, 10] m et ses niveaux.
+        @args/params : target (Path) - fichier IFC cible ; elevs (List[float]) - élévations des niveaux.
+        @return : None
+        """
+        model = ifcopenshell.file(schema="IFC4")
+        proj = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcProject", name="P"
+        )
+        ifcopenshell.api.run(
+            "unit.assign_unit", model, length={"is_metric": True, "raw": "METRE"}
+        )
+        ctx = ifcopenshell.api.run("context.add_context", model, context_type="Model")
+        body = ifcopenshell.api.run(
+            "context.add_context",
+            model,
+            context_type="Model",
+            context_identifier="Body",
+            target_view="MODEL_VIEW",
+            parent=ctx,
+        )
+        site = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcSite", name="S"
+        )
+        ifcopenshell.api.run(
+            "aggregate.assign_object", model, products=[site], relating_object=proj
+        )
+        bldg = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcBuilding", name="DH_P2"
+        )
+        ifcopenshell.api.run(
+            "aggregate.assign_object", model, products=[bldg], relating_object=site
+        )
+        rep = ifcopenshell.api.run(
+            "geometry.add_profile_representation",
+            model,
+            context=body,
+            profile=model.create_entity(
+                "IfcRectangleProfileDef",
+                ProfileType="AREA",
+                XDim=20.0,
+                YDim=10.0,
+                Position=model.create_entity(
+                    "IfcAxis2Placement2D",
+                    Location=model.create_entity(
+                        "IfcCartesianPoint", Coordinates=(10.0, 5.0)
+                    ),
+                ),
+            ),
+            depth=10.0,
+        )
+        ifcopenshell.api.run(
+            "geometry.assign_representation", model, product=bldg, representation=rep
+        )
+        ifcopenshell.api.run(
+            "geometry.edit_object_placement", model, product=bldg, matrix=np.eye(4)
+        )
+        # Création des niveaux rattachés au bâtiment DH_P2
+        for idx, elev in enumerate(elevs):
+            storey = ifcopenshell.api.run(
+                "root.create_entity",
+                model,
+                ifc_class="IfcBuildingStorey",
+                name=f"L{idx + 1}",
+            )
+            storey.Elevation = float(elev)
+            ifcopenshell.api.run(
+                "aggregate.assign_object",
+                model,
+                products=[storey],
+                relating_object=bldg,
+            )
+        model.write(str(target))
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir(parents=True)
+    _write_storey_ifc(docs_dir / "example.ifc", elevs=[0.0])
+
+    sub_dir = tmp_path / "submission"
+    sub_dir.mkdir(parents=True)
+    model_ifc = sub_dir / "model.ifc"
+    model_ifc.write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+
+    packager = DeliverablePackager(
+        tmp_path, initial_files={"docs/example.ifc", "submission/model.ifc"}
+    )
+    verifier = HardConstraintGateVerifier(tmp_path / ".ple_scratch")
+    hooks = build_default_hooks(packager, verifier, tmp_path / ".ple_scratch")
+
+    # Cas 1 : Elevation=10.0 atteint zmax=10.0 (hors de [zmin, zmax)) => rejeté
+    _write_storey_ifc(model_ifc, elevs=[0.0, 10.0])
+    post_note = hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path)
+    assert post_note is not None and "[HOOK_AUDIT]" in post_note
+    assert "storey_elevs" in post_note
+    assert "DH_P2" in post_note
+    blockers = hooks.run_pre_finish()
+    assert len(blockers) == 1 and blockers[0]["action"] == "deliverable_gate"
+
+    # Cas 2 : Elevation=0.0 et 5.0 strictement dans [0, 10) => accepté
+    _write_storey_ifc(model_ifc, elevs=[0.0, 5.0])
+    assert hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path) is None
+    assert hooks.run_pre_finish() == []

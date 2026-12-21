@@ -836,6 +836,44 @@ class DeliverablePackager:
                         "or align footprint/GfaM2 per docs/ifc_contract.md)"
                     )
 
+            # D2. Vérification IfcBuildingStorey.Elevation dans [zmin, zmax) du solide IfcBuilding
+            for bldg in model.by_type("IfcBuilding"):
+                storey_elevs_raw: List[float] = []
+                for rel_agg in getattr(bldg, "IsDecomposedBy", ()) or ():
+                    for obj in getattr(rel_agg, "RelatedObjects", ()) or ():
+                        if hasattr(obj, "is_a") and obj.is_a("IfcBuildingStorey"):
+                            raw_elev = getattr(obj, "Elevation", None)
+                            if (
+                                isinstance(raw_elev, (int, float))
+                                and not isinstance(raw_elev, bool)
+                            ):
+                                storey_elevs_raw.append(float(raw_elev))
+                if not storey_elevs_raw:
+                    continue
+                bldg_aabb_mm = DeliverablePackager._extract_entity_aabb_mm(
+                    bldg, unit_to_mm=unit_to_m * 1000.0
+                )
+                if bldg_aabb_mm is None:
+                    continue
+                zmin_m = bldg_aabb_mm[2] / 1000.0
+                zmax_m = bldg_aabb_mm[5] / 1000.0
+                # Tolérance de 50 mm pour éviter les faux positifs d'arrondi flottant
+                bad_elevs = [
+                    round(raw_e * unit_to_m, 3)
+                    for raw_e in storey_elevs_raw
+                    if not (zmin_m - 0.05 <= raw_e * unit_to_m < zmax_m - 0.05)
+                ]
+                if bad_elevs:
+                    bname = str(
+                        getattr(bldg, "Name", None) or f"IfcBuilding#{bldg.id()}"
+                    )
+                    issues.append(
+                        f"{ifc_path.name}: IfcBuilding '{bname}' storey_elevs out of "
+                        f"solid range z=[{zmin_m:.2f}, {zmax_m:.2f}] m "
+                        f"(invalid Elevation={bad_elevs}; set each "
+                        "IfcBuildingStorey.Elevation strictly inside [zmin, zmax))"
+                    )
+
             # E. Vérification 2D no_overlap entre emprises IfcBuilding
             bldg_polys: List[Tuple[str, Any]] = []
             for bldg in model.by_type("IfcBuilding"):
@@ -2125,6 +2163,7 @@ def build_default_hooks(
             or "missing required Pset" in joined
             or "missing required properties" in joined
             or "GFA mismatch" in joined
+            or "storey_elevs" in joined
             or "building footprint overlap" in joined
             or "road_clear_of_buildings" in joined
         ):
