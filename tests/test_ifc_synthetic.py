@@ -934,3 +934,39 @@ def test_mep_min_segments_default_6_and_rack_coverage_gate(tmp_path: Path) -> No
     _build_mep_test_ifc(full_ok, segs_full)
     _add_racks(full_ok, rack_ys)
     assert DeliverablePackager._check_ifc_mep_segments(full_ok, require_all_services=True) is None
+
+
+def test_deliverable_packager_accepts_replaced_submission_model_ifc(
+    tmp_path: Path,
+) -> None:
+    """
+    @definition : Vérifie qu'un remplacement sur place de submission/model.ifc est reconnu comme livrable valide.
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    import ifcopenshell
+    import ifcopenshell.api
+    from src.ple_hybrid_harness import DeliverablePackager
+
+    pytest.importorskip("ifcopenshell")
+
+    sub_dir = tmp_path / "submission"
+    sub_dir.mkdir(parents=True)
+    model_ifc = sub_dir / "model.ifc"
+    # Stub initial vide/factice présent dès l'initialisation
+    model_ifc.write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+    packager = DeliverablePackager(tmp_path, initial_files={"submission/model.ifc"})
+
+    # Remplacement sur place par un IFC4 minimal conforme contenant IfcBuilding
+    model = ifcopenshell.file(schema="IFC4")
+    proj = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcProject", name="P")
+    site = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcSite", name="S")
+    bldg = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcBuilding", name="B")
+    ifcopenshell.api.run("aggregate.assign_object", model, products=[site], relating_object=proj)
+    ifcopenshell.api.run("aggregate.assign_object", model, products=[bldg], relating_object=site)
+    model.write(str(model_ifc))
+
+    res = packager.validate_deliverables()
+    assert res["ifc_errors"] == []
+    assert res["zip_errors"] == []
+    assert res["all_valid"] is True

@@ -206,6 +206,13 @@ class DeliverablePackager:
             self._initial_solution_sha256 = hashlib.sha256(
                 sol_path.read_bytes()
             ).hexdigest()
+        # Empreinte du stub initial submission/model.ifc pour détecter un remplacement sur place
+        self._initial_model_ifc_sha256: Optional[str] = None
+        model_ifc_path = self.output_dir / "submission" / "model.ifc"
+        if model_ifc_path.is_file():
+            self._initial_model_ifc_sha256 = hashlib.sha256(
+                model_ifc_path.read_bytes()
+            ).hexdigest()
 
     @staticmethod
     def _check_ifc_buildings(ifc_path: Path) -> Optional[str]:
@@ -1283,6 +1290,15 @@ class DeliverablePackager:
         default_ifc = self.output_dir / "submission" / "model.ifc"
         if default_ifc.is_file() and default_ifc not in ifc_targets:
             ifc_targets.append(default_ifc)
+        # Compter submission/model.ifc comme livrable créé si le stub initial a été écrasé sur place
+        if (
+            default_ifc.is_file()
+            and self._initial_model_ifc_sha256 is not None
+            and "submission/model.ifc" not in created_files
+            and hashlib.sha256(default_ifc.read_bytes()).hexdigest()
+            != self._initial_model_ifc_sha256
+        ):
+            created_files.append("submission/model.ifc")
         for ifc_file in ifc_targets:
             err = self._check_ifc_buildings(ifc_file)
             if err:
