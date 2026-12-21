@@ -265,6 +265,54 @@ class DeliverablePackager:
             return f"{ifc_path.name}: invalid IFC ({exc})"
 
     @staticmethod
+    def _get_ifc_length_unit(ifc_path: Path) -> Optional[str]:
+        """
+        @definition : Lit l'unité SI de longueur (METRE, MILLIMETRE, etc.) d'un fichier IFC4.
+        @args/params : ifc_path (Path) - chemin vers le fichier .ifc à inspecter.
+        @return : Optional[str] - nom canonique de l'unité ('METRE', 'MILLIMETRE', ...) ou None.
+        """
+        try:
+            import ifcopenshell
+
+            model = ifcopenshell.open(str(ifc_path))
+            for unit in model.by_type("IfcSIUnit"):
+                if getattr(unit, "UnitType", None) != "LENGTHUNIT":
+                    continue
+                name = str(getattr(unit, "Name", "") or "").upper()
+                prefix = getattr(unit, "Prefix", None)
+                if name == "METRE" and not prefix:
+                    return "METRE"
+                if name == "METRE" and str(prefix).upper() == "MILLI":
+                    return "MILLIMETRE"
+                if prefix:
+                    return f"{str(prefix).upper()}_{name}"
+                return name or None
+            return None
+        except Exception:
+            return None
+
+    @staticmethod
+    def _check_ifc_unit_parity(
+        ifc_path: Path, reference_ifc: Path
+    ) -> Optional[str]:
+        """
+        @definition : Compare l'unité de longueur d'un IFC livré à celle d'un IFC de référence (ex. docs/example.ifc).
+        @args/params : ifc_path (Path) - IFC livré ; reference_ifc (Path) - IFC de référence du contrat.
+        @return : Optional[str] - message d'erreur en cas de divergence, sinon None.
+        """
+        ref_unit = DeliverablePackager._get_ifc_length_unit(reference_ifc)
+        if not ref_unit:
+            return None
+        actual_unit = DeliverablePackager._get_ifc_length_unit(ifc_path)
+        if actual_unit != ref_unit:
+            return (
+                f"{ifc_path.name}: length unit mismatch "
+                f"({actual_unit or 'UNSET'} != expected {ref_unit} from {reference_ifc.name}); "
+                f"set unit.assign_unit(..., length={{'is_metric': True, 'raw': '{ref_unit}'}})"
+            )
+        return None
+
+    @staticmethod
     def _classify_mep_service(entity: Any) -> Optional[str]:
         """
         @definition : Classe une entité MEP IFC4 dans l'un des 3 services (cable_tray, busway, chw_pipe).
@@ -1299,14 +1347,24 @@ class DeliverablePackager:
             != self._initial_model_ifc_sha256
         ):
             created_files.append("submission/model.ifc")
+        ref_example_ifc = self.output_dir / "docs" / "example.ifc"
         for ifc_file in ifc_targets:
             err = self._check_ifc_buildings(ifc_file)
             if err:
                 ifc_errors.append(err)
-            elif self._initial_solution_sha256 is not None:
-                mep_err = self._check_ifc_mep_segments(ifc_file)
-                if mep_err:
-                    ifc_errors.append(mep_err)
+            else:
+                # Vérifier la parité d'unité de longueur avec docs/example.ifc si présent
+                if (
+                    ref_example_ifc.is_file()
+                    and ifc_file.resolve() != ref_example_ifc.resolve()
+                ):
+                    unit_err = self._check_ifc_unit_parity(ifc_file, ref_example_ifc)
+                    if unit_err:
+                        ifc_errors.append(unit_err)
+                if self._initial_solution_sha256 is not None:
+                    mep_err = self._check_ifc_mep_segments(ifc_file)
+                    if mep_err:
+                        ifc_errors.append(mep_err)
 
         # Audit déterministe de output/solution.py (remplacement du stub + exécution isolée à froid)
         if self._initial_solution_sha256 is not None:

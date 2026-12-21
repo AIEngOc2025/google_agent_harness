@@ -970,3 +970,58 @@ def test_deliverable_packager_accepts_replaced_submission_model_ifc(
     assert res["ifc_errors"] == []
     assert res["zip_errors"] == []
     assert res["all_valid"] is True
+
+
+def test_deliverable_packager_enforces_unit_parity_with_example_ifc(
+    tmp_path: Path,
+) -> None:
+    """
+    @definition : Vérifie le rejet d'un IFC dont l'unité de longueur diverge de docs/example.ifc.
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    import ifcopenshell
+    import ifcopenshell.api
+    from src.ple_hybrid_harness import DeliverablePackager
+
+    pytest.importorskip("ifcopenshell")
+
+    def _write_ifc_with_unit(target: Path, raw_unit: str) -> None:
+        model = ifcopenshell.file(schema="IFC4")
+        proj = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcProject", name="P")
+        ifcopenshell.api.run(
+            "unit.assign_unit", model, length={"is_metric": True, "raw": raw_unit}
+        )
+        site = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcSite", name="S")
+        bldg = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcBuilding", name="B")
+        ifcopenshell.api.run("aggregate.assign_object", model, products=[site], relating_object=proj)
+        ifcopenshell.api.run("aggregate.assign_object", model, products=[bldg], relating_object=site)
+        model.write(str(target))
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir(parents=True)
+    _write_ifc_with_unit(docs_dir / "example.ifc", "METRE")
+
+    sub_dir = tmp_path / "submission"
+    sub_dir.mkdir(parents=True)
+    model_ifc = sub_dir / "model.ifc"
+    model_ifc.write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+    packager = DeliverablePackager(
+        tmp_path, initial_files={"docs/example.ifc", "submission/model.ifc"}
+    )
+
+    # Cas 1 : unité MILLIMETRE incohérente avec docs/example.ifc (METRE) => rejeté
+    _write_ifc_with_unit(model_ifc, "MILLIMETRE")
+    bad = packager.validate_deliverables()
+    assert bad["all_valid"] is False
+    assert any(
+        "length unit mismatch (MILLIMETRE != expected METRE" in err
+        for err in bad["ifc_errors"]
+    )
+
+    # Cas 2 : unité METRE alignée sur docs/example.ifc => accepté
+    _write_ifc_with_unit(model_ifc, "METRE")
+    good = packager.validate_deliverables()
+    assert good["ifc_errors"] == []
+    assert good["zip_errors"] == []
+    assert good["all_valid"] is True
