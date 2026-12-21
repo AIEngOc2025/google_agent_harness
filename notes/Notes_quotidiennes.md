@@ -951,3 +951,26 @@ variantes.
   - **Test `harness-gemini38-4specialties` (`gemini-3.8-flash`, `max_calls=18, phase1_max_calls=3`)** : Phase 1 propre en **`3` appels** (`A-101.png`, `A-301.png`, `output/solution.py`, `A-601.png`, `A-602.png` inspectés, routé `mechanical` / `ple-mechanical-engineering` + `moe-cad-dxf-expert`, `moe-bim-ifc-expert`), puis interruption en Phase 2 sur le quota journalier Free Tier (`GenerateRequestsPerDayPerProjectPerModel-FreeTier`, `20 req/j`, `output/solution.py` resté au stub `536` octets).
   - **Fail-fast quota journalier `429` (`bc519a5`, `63 passed, 2 skipped` + `13 passed`)** : ajout de `_is_daily_quota_error()` dans [`harness.py`](../harness.py) pour lever immédiatement l'exception sans `sleep` ni retry sur `PerDay` / `free_tier_requests` / `retryDelay > 300 s`.
 - **Prochaine étape** : exécuter le harnais consolidé (`bc519a5`) sur `harness-ab-test` (proxy officiel Kaggle) ou passer le projet Google AI Studio de `harness-gemini38-4specialties` en Pay-as-you-go (les tâches PLE demandant typiquement `23–45` appels).
+
+---
+
+# Note quotidienne – 21 décembre 2026
+
+## Cap franchi sur `data-center-site-model` (`gemma4:26b`, 0 \$ quota IA) : `0.0` → **`0.235`** (`8/17` contraintes)
+
+- **Progression par commit sur `frontier__DCBim__p6_002`** (notebook `harness-gpu-gemma4-test`) :
+  - `479ab53` : `IFC_INVALID` (`units:not_metre`).
+  - `d5b42a0` : `EXTRACTION_FAILED` (`no_body` x5).
+  - `f9753a5` : `SEMANTICS_INVALID` (`pset_missing` x21 : `DCD_Layout`).
+  - `e870841` : `SEMANTICS_INVALID` (`gfa_mismatch` x2, facteur 2×).
+  - `53e4045` : `GEOMETRY_INVALID` (`no_overlap` + `road_clear_of_buildings`).
+  - `5505efa` : `SEMANTICS_INVALID` (`DH_P2:storey_elevs`, hors solide).
+  - `a04869f` / `0042b7c` : `SEMANTICS_INVALID` (`duplicate storey elevations` — `Elevation=None` résolu en `0.0`).
+  - `48baee8` : `GEOMETRY_INVALID` (`road_clear_of_buildings` x5 + `aspect` `5.00 > 2.5` x2).
+  - **`2fd3ebf`** (parseur `DCD_Networks.networks`/`geom` + `Check G` `aspect_max`/`min_area_m2`/`parcel` depuis `agent_view.json`) : **`1_schema: PASS`**, **`2_geometry: PASS`**, **`8/17` contraintes (`47.1 %`)**, **`combined_score = 0.235`**, `attempts: []` (`6` P1 + `27` P2).
+- **Contraintes validées (`PASS`, 8/17)** : `c2` (`coverage_max`), `c3` (`fire_separation`), `c6` (`gate_on_frontage`), `c7` (`power_routing_v2`), `c12` (`no_stranded_assets`), `c15` (`gfa_min`), `c16` (`height_max`), `c17` (`storey_consistency`).
+- **Contraintes restantes (`FAIL`, 9/17)** : `c1` (`setback_uniform`), `c4` (`retention_sizing`: `400` vs `1685 m²`), `c5` (`road_access_connected`), `c8` (`noise_at_receptor`: `46.1/50.6` > `42.4 dB`), `c9` (`screening_3d`), `c10` (`exclusion_zone`: `WET1`/`WET2`), `c11` (`phase_standalone`), `c13`/`c14` (`objective_cap` / `phase_objective_cap`: `1124 > 473 / 314`).
+- **Durcissement ajouté dans la foulée (`Check G` + skill civile)** :
+  - Vérifications génériques `site.exclusions` (`buffer_m` + `blocks_roads`) et `road_frontage_connected` (`frontage_edge`, BFS tolérance `2.0 m`) dans [`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py).
+  - Enrichissement synchronisé de [`src/skills/ple_civil_engineering/SKILL.md`](../src/skills/ple_civil_engineering/SKILL.md) et [`adk-ple-harness/app/skills/ple_civil_engineering/SKILL.md`](../adk-ple-harness/app/skills/ple_civil_engineering/SKILL.md) (extraction complète `brief_document`, dimensionnement dynamique `RET`, épine dorsale connectée et optimisation `shapely`/`scipy`).
+- **Prochaine étape** : relancer `harness-gpu-gemma4-test` pour mesurer le gain au-dessus de `0.235`, puis valider une 3e spécialité.

@@ -1801,3 +1801,180 @@ def test_hooks_enforce_dcd_networks_geom_and_program_aspect(tmp_path: Path) -> N
     )
     assert hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path) is None
     assert hooks.run_pre_finish() == []
+
+
+def test_hooks_enforce_exclusions_and_frontage_road_connectivity(
+    tmp_path: Path,
+) -> None:
+    """
+    @definition : Vérifie les contrôles génériques site.exclusions (buffer_m, blocks_roads) et road_frontage_connected depuis agent_view.json.
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    import json
+    import ifcopenshell
+    import ifcopenshell.api
+    import numpy as np
+    from src.ple_hybrid_harness import (
+        DeliverablePackager,
+        HardConstraintGateVerifier,
+        build_default_hooks,
+    )
+
+    pytest.importorskip("ifcopenshell")
+    pytest.importorskip("shapely")
+
+    def _write_site_ifc(
+        target: Path,
+        x0: float,
+        y0: float,
+        dx: float,
+        dy: float,
+        networks_payload: dict,
+    ) -> None:
+        """
+        @definition : Génère un IFC4 avec DH_P1 et un payload DCD_Networks.json.
+        @args/params : target (Path), x0/y0/dx/dy (float), networks_payload (dict).
+        @return : None.
+        """
+        model = ifcopenshell.file(schema="IFC4")
+        proj = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcProject", name="P"
+        )
+        ifcopenshell.api.run(
+            "unit.assign_unit", model, length={"is_metric": True, "raw": "METRE"}
+        )
+        ctx = ifcopenshell.api.run("context.add_context", model, context_type="Model")
+        body = ifcopenshell.api.run(
+            "context.add_context",
+            model,
+            context_type="Model",
+            context_identifier="Body",
+            target_view="MODEL_VIEW",
+            parent=ctx,
+        )
+        site = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcSite", name="S"
+        )
+        ifcopenshell.api.run(
+            "aggregate.assign_object", model, products=[site], relating_object=proj
+        )
+        bldg = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcBuilding", name="DH_P1"
+        )
+        ifcopenshell.api.run(
+            "aggregate.assign_object", model, products=[bldg], relating_object=site
+        )
+        rep = ifcopenshell.api.run(
+            "geometry.add_slab_representation",
+            model,
+            context=body,
+            depth=8.0,
+            polyline=[
+                (x0, y0),
+                (x0 + dx, y0),
+                (x0 + dx, y0 + dy),
+                (x0, y0 + dy),
+            ],
+        )
+        ifcopenshell.api.run(
+            "geometry.assign_representation", model, product=bldg, representation=rep
+        )
+        ifcopenshell.api.run(
+            "geometry.edit_object_placement", model, product=bldg, matrix=np.eye(4)
+        )
+        ps_s = ifcopenshell.api.run(
+            "pset.add_pset", model, product=site, name="DCD_Networks"
+        )
+        ifcopenshell.api.run(
+            "pset.edit_pset",
+            model,
+            pset=ps_s,
+            properties={"json": json.dumps(networks_payload)},
+        )
+        model.write(str(target))
+
+    # Définition d'agent_view.json avec façade sud (index 0) et zone humide WET1
+    agent_view = {
+        "site": {
+            "parcel": [[0, 0], [320, 0], [320, 280], [0, 280]],
+            "frontage_edge": [0],
+            "exclusions": [
+                {
+                    "id": "WET1",
+                    "buffer_m": 8.0,
+                    "blocks_roads": True,
+                    "polygon": [[100, 100], [150, 100], [150, 150], [100, 150]],
+                }
+            ],
+        },
+        "program": [{"id": "DH_P1", "min_area_m2": 1000, "aspect_max": 2.5}],
+    }
+    (tmp_path / "agent_view.json").write_text(
+        json.dumps(agent_view), encoding="utf-8"
+    )
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir(parents=True)
+    _write_site_ifc(
+        docs_dir / "example.ifc",
+        x0=20.0,
+        y0=20.0,
+        dx=40.0,
+        dy=40.0,
+        networks_payload={
+            "networks": [
+                {"id": "EX_r", "type": "road", "width_m": 6.0, "geom": [[80.0, 0.0], [80.0, 60.0]]}
+            ]
+        },
+    )
+
+    sub_dir = tmp_path / "submission"
+    sub_dir.mkdir(parents=True)
+    model_ifc = sub_dir / "model.ifc"
+    model_ifc.write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+
+    packager = DeliverablePackager(
+        tmp_path, initial_files={"docs/example.ifc", "submission/model.ifc"}
+    )
+    verifier = HardConstraintGateVerifier(tmp_path / ".ple_scratch")
+    hooks = build_default_hooks(packager, verifier, tmp_path / ".ple_scratch")
+
+    # Cas 1 : DH_P1 à 3 m de WET1 (< 8 m), road_1 ne touche pas y=0 et traverse WET1
+    _write_site_ifc(
+        model_ifc,
+        x0=60.0,
+        y0=100.0,
+        dx=37.0,
+        dy=40.0,
+        networks_payload={
+            "networks": [
+                {"id": "road_1", "type": "road", "width_m": 6.0, "geom": [[120.0, 20.0], [120.0, 160.0]]}
+            ]
+        },
+    )
+    post_note = hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path)
+    assert post_note is not None and "[HOOK_AUDIT]" in post_note
+    assert "exclusion_zone violation" in post_note
+    assert "DH_P1~WET1" in post_note
+    assert "road 'road_1' exclusion_zone violation" in post_note
+    assert "road_frontage_connected violation" in post_note
+    blockers = hooks.run_pre_finish()
+    assert len(blockers) == 1 and blockers[0]["action"] == "deliverable_gate"
+
+    # Cas 2 : DH_P1 hors tampon WET1 + road_1/road_2 connectées à la façade y=0 => OK
+    _write_site_ifc(
+        model_ifc,
+        x0=20.0,
+        y0=20.0,
+        dx=40.0,
+        dy=40.0,
+        networks_payload={
+            "networks": [
+                {"id": "road_1", "type": "road", "width_m": 6.0, "geom": [[80.0, 0.0], [80.0, 65.0]]},
+                {"id": "road_2", "type": "road", "width_m": 6.0, "geom": [[80.0, 65.5], [20.0, 75.0]]},
+            ]
+        },
+    )
+    assert hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path) is None
+    assert hooks.run_pre_finish() == []

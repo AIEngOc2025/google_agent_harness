@@ -769,3 +769,31 @@ contrôleur et du vérificateur reste donc non démontrée.
   - **Robustesse pilote GPU (`c0f6b13`)** : `_load_task_context()` dans [`scripts/run_kaggle_gpu_gemma4.py`](../scripts/run_kaggle_gpu_gemma4.py) échoue immédiatement (`FileNotFoundError`) si le workspace ou `instruction.md`/`Task.md` manque ; la cellule 5 de `harness-gpu-gemma4-test` enchaîne désormais les cellules 6 et 7 même en cas d'erreur pilote.
   - **Run `harness-gemini38-4specialties` (`gemini-3.8-flash`, `max_calls=18, phase1_max_calls=3`)** : Phase 1 réussie en **`3` appels** (`A-101.png`, `A-301.png`, `output/solution.py`, `A-601.png`, `A-602.png` inspectés, routage `mechanical`), puis interruption en Phase 2 sur le plafond journalier Free Tier (`20 req/j`, `output/solution.py` resté à `536` octets).
   - **Fail-fast `429` journalier (`bc519a5`)** : `_is_daily_quota_error()` dans [`harness.py`](../harness.py) stoppe immédiatement les requêtes sur `PerDay` / `free_tier_requests` / `retryDelay > 300 s` sans attendre ni consommer de retries (`63 passed, 2 skipped` sur `tests/`, `13 passed` sur `adk-ple-harness/tests/unit/`).
+
+---
+
+## Addendum technique — 21 décembre 2026
+
+### Passage de `1_schema` + `2_geometry` et premier score physique sur `data-center-site-model` (`gemma4:26b`, 0 \$ quota IA)
+
+- **Progression de la chaîne de hooks IFC4 / contrat (`479ab53` → `2fd3ebf`)** :
+  - Chaque échec bloquant observé en run live (`units:not_metre`, `no_body`, `pset_missing`, `gfa_mismatch`, `no_overlap`, `storey_elevs` hors solide / dupliqués / `None`, `road_clear_of_buildings` via `DCD_Networks.networks`/`geom`, `aspect_max` via `agent_view.json`) a été traduit en contrôle déterministe générique dérivé des fichiers d'entrée (`docs/example.ifc`, `docs/ifc_contract.md`, `agent_view.json`), sans *grader-in-the-loop*.
+
+| Commit | Verdict grader | Couche atteinte | `constraint_fraction` | `combined_score` | Blocage principal |
+|---|---|---|---:|---:|---|
+| `479ab53` | `IFC_INVALID` | Fichier | `0.000` | `0.000` | `units:not_metre` |
+| `d5b42a0` | `EXTRACTION_FAILED` | Extraction | `0.000` | `0.000` | `no_body` (x5) |
+| `f9753a5` | `SEMANTICS_INVALID` | Sémantique | `0.000` | `0.000` | `DCD_Layout` manquant (x21) |
+| `e870841` | `SEMANTICS_INVALID` | Sémantique | `0.000` | `0.000` | `gfa_mismatch` (x2) |
+| `53e4045` | `GEOMETRY_INVALID` | Géométrie | `0.000` | `0.000` | `no_overlap` + `road_clear_of_buildings` |
+| `5505efa` / `a04869f` / `0042b7c` | `SEMANTICS_INVALID` | Sémantique | `0.000` | `0.000` | `storey_elevs` (hors solide / dupliqués / `None`) |
+| `48baee8` | `GEOMETRY_INVALID` | Géométrie | `0.000` | `0.000` | `road_clear_of_buildings` (x5) + `aspect` (x2) |
+| **`2fd3ebf`** | **`INFEASIBLE`** | **`3_constraints`** | **`0.471` (`8/17`)** | **`0.235`** | `c1, c4, c5, c8, c9, c10, c11, c13, c14` |
+
+- **Run `2fd3ebf` (`6` P1 + `27` P2, `submission/model.ifc` `10 369` octets, `attempts: []`)** :
+  - `1_schema: PASS`, `2_geometry: PASS` (`unit_scale_m: 1.0`, `scene_extent_m: 300.0`, `n_buildings: 7`).
+  - **8/17 contraintes `PASS`** : `c2`, `c3`, `c6`, `c7`, `c12`, `c15`, `c16`, `c17`.
+  - **9/17 contraintes `FAIL`** : `c1` (reculs `< 18 m`), `c4` (`RET 400` vs `1685 m²`), `c5` (voirie non reliée à `frontage_edge`), `c8`/`c9` (bruit `46.1/50.6 dB` & visibilité 3D), `c10` (tampon `8 m` `WET1`/`WET2`), `c13`/`c14` (objectif `1124 > 473 / 314`), `c11` (`phase_standalone`).
+- **Extension `Check G` & renforcement `ple-civil-engineering`** :
+  - Ajout dans [`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py) des contrôles `site.exclusions` (`buffer_m` + `blocks_roads`) et `road_frontage_connected` (BFS `<= 2.0 m` depuis `frontage_edge`).
+  - Mise à jour synchronisée de [`src/skills/ple_civil_engineering/SKILL.md`](../src/skills/ple_civil_engineering/SKILL.md) et [`adk-ple-harness/app/skills/ple_civil_engineering/SKILL.md`](../adk-ple-harness/app/skills/ple_civil_engineering/SKILL.md) pour guider le dimensionnement dynamique `RET`, la connexité voirie/MV par phase et l'optimisation acoustique/écran 3D avant écriture de l'IFC.

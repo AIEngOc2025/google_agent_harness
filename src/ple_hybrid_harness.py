@@ -996,6 +996,7 @@ class DeliverablePackager:
                         if isinstance(item, dict) and item.get("id"):
                             prog_by_id[str(item["id"])] = item
                     parcel_poly: Any = None
+                    parcel_pts: List[Tuple[float, float]] = []
                     raw_parcel = (av_data.get("site") or {}).get("parcel")
                     if isinstance(raw_parcel, list) and len(raw_parcel) >= 3:
                         try:
@@ -1012,6 +1013,7 @@ class DeliverablePackager:
                                     parcel_poly = cand
                         except Exception:
                             parcel_poly = None
+                    bldg_checked: List[Tuple[str, Any]] = []
                     for bldg in model.by_type("IfcBuilding"):
                         poly = bldg_poly_by_id.get(bldg.id())
                         if poly is None:
@@ -1077,6 +1079,162 @@ class DeliverablePackager:
                                 f"{ifc_path.name}: IfcBuilding '{layout_id}' "
                                 "outside site parcel boundary"
                             )
+                        bldg_checked.append((layout_id, poly))
+
+                    # Zones d'exclusion (site.exclusions : buffer_m et blocks_roads)
+                    try:
+                        from shapely.geometry import (
+                            LineString as ShapelyLineString,
+                            Polygon as ShapelyPolygon,
+                        )
+                    except ImportError:
+                        ShapelyLineString = None  # type: ignore[assignment]
+                        ShapelyPolygon = None  # type: ignore[assignment]
+
+                    site_dict = av_data.get("site") or {}
+                    raw_exclusions = site_dict.get("exclusions") or []
+                    if ShapelyPolygon is not None and isinstance(raw_exclusions, list):
+                        for excl in raw_exclusions:
+                            if not isinstance(excl, dict):
+                                continue
+                            raw_poly = excl.get("polygon")
+                            if not isinstance(raw_poly, list) or len(raw_poly) < 3:
+                                continue
+                            try:
+                                excl_pts = [
+                                    (float(p[0]), float(p[1]))
+                                    for p in raw_poly
+                                    if isinstance(p, (list, tuple)) and len(p) >= 2
+                                ]
+                                if len(excl_pts) < 3:
+                                    continue
+                                excl_poly = ShapelyPolygon(excl_pts)
+                                if not excl_poly.is_valid or excl_poly.area <= 0.0:
+                                    continue
+                            except Exception:
+                                continue
+                            eid = str(excl.get("id") or "EXCL")
+                            raw_buf = excl.get("buffer_m")
+                            buf_m = (
+                                float(raw_buf)
+                                if isinstance(raw_buf, (int, float))
+                                and not isinstance(raw_buf, bool)
+                                else 0.0
+                            )
+                            blocks_roads = bool(excl.get("blocks_roads", False))
+                            for layout_id, poly in bldg_checked:
+                                try:
+                                    dist = float(poly.distance(excl_poly))
+                                    hit = (
+                                        dist < buf_m - 0.05
+                                        if buf_m > 0.0
+                                        else bool(poly.intersects(excl_poly))
+                                    )
+                                except Exception:
+                                    continue
+                                if hit:
+                                    issues.append(
+                                        f"{ifc_path.name}: IfcBuilding '{layout_id}' "
+                                        f"exclusion_zone violation ({layout_id}~{eid} "
+                                        f"distance {dist:.2f} m < buffer {buf_m:.1f} m)"
+                                    )
+                            if (
+                                blocks_roads
+                                and roads
+                                and ShapelyLineString is not None
+                            ):
+                                for road_id, pts_xy, _w in roads:
+                                    if len(pts_xy) < 2:
+                                        continue
+                                    try:
+                                        if ShapelyLineString(pts_xy).intersects(
+                                            excl_poly
+                                        ):
+                                            issues.append(
+                                                f"{ifc_path.name}: road '{road_id}' "
+                                                "exclusion_zone violation (crosses "
+                                                f"blocked exclusion '{eid}')"
+                                            )
+                                    except Exception:
+                                        continue
+
+                    # Connexion du réseau routier à la façade d'accès (site.frontage_edge)
+                    frontage_edges = site_dict.get("frontage_edge")
+                    if (
+                        roads
+                        and ShapelyLineString is not None
+                        and len(parcel_pts) >= 3
+                        and isinstance(frontage_edges, list)
+                    ):
+                        frontage_lines = []
+                        n_pts = len(parcel_pts)
+                        for idx in frontage_edges:
+                            if (
+                                isinstance(idx, int)
+                                and not isinstance(idx, bool)
+                                and 0 <= idx < n_pts
+                            ):
+                                frontage_lines.append(
+                                    ShapelyLineString(
+                                        [parcel_pts[idx], parcel_pts[(idx + 1) % n_pts]]
+                                    )
+                                )
+                        road_lines = [
+                            (rid, ShapelyLineString(pts_xy))
+                            for rid, pts_xy, _w in roads
+                            if len(pts_xy) >= 2
+                        ]
+                        if frontage_lines and road_lines:
+                            seeded = [
+                                i
+                                for i, (_, rl) in enumerate(road_lines)
+                                if any(
+                                    float(rl.distance(fl)) <= 2.05
+                                    for fl in frontage_lines
+                                )
+                            ]
+                            if not seeded:
+                                issues.append(
+                                    f"{ifc_path.name}: road_frontage_connected "
+                                    "violation (no road touches designated "
+                                    "frontage_edge within 2.0 m; start road "
+                                    "network on frontage)"
+                                )
+                            else:
+                                # BFS de connexité entre segments routiers (tolérance 2.0 m)
+                                visited: Set[int] = set(seeded)
+                                queue = list(seeded)
+                                while queue:
+                                    cur = queue.pop(0)
+                                    cur_line = road_lines[cur][1]
+                                    for nxt in range(len(road_lines)):
+                                        if nxt in visited:
+                                            continue
+                                        try:
+                                            if (
+                                                float(
+                                                    cur_line.distance(
+                                                        road_lines[nxt][1]
+                                                    )
+                                                )
+                                                <= 2.05
+                                            ):
+                                                visited.add(nxt)
+                                                queue.append(nxt)
+                                        except Exception:
+                                            continue
+                                if len(visited) < len(road_lines):
+                                    unreached = [
+                                        road_lines[i][0]
+                                        for i in range(len(road_lines))
+                                        if i not in visited
+                                    ]
+                                    issues.append(
+                                        f"{ifc_path.name}: road_frontage_connected "
+                                        "violation (roads disconnected from frontage "
+                                        f"entrance: {', '.join(unreached[:5])}; "
+                                        "join road segments within 2.0 m)"
+                                    )
         except Exception:
             return issues
         return issues
@@ -2303,6 +2461,8 @@ def build_default_hooks(
             or "aspect violation" in joined
             or "min_area_m2 violation" in joined
             or "outside site parcel" in joined
+            or "exclusion_zone violation" in joined
+            or "road_frontage_connected" in joined
         ):
             hint += (
                 " Indice contrat IFC : inspecte docs/ifc_contract.md et docs/example.ifc ; "
