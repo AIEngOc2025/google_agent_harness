@@ -915,6 +915,14 @@ def test_create_completion_fails_fast_on_daily_quota_429(
     import harness as h_mod
 
     assert h_mod._is_daily_quota_error("429 resource_exhausted. please retry in 12.5s.") is False
+    assert (
+        h_mod._is_daily_quota_error(
+            "429 quotaMetric: generativelanguage.googleapis.com/generate_content_free_tier_requests "
+            "quotaId: GenerateRequestsPerMinutePerProjectPerModel-FreeTier "
+            "Please retry in 8.2s. retryDelay: '8s'"
+        )
+        is False
+    )
     assert h_mod._is_daily_quota_error("429 quota {'retryDelay': '600s'}") is True
 
     async def _fail_if_slept(_delay: float) -> None:

@@ -905,7 +905,6 @@ def _is_daily_quota_error(err_text: str) -> bool:
     daily_tokens = (
         "per day",
         "requestsperday",
-        "free_tier_requests",
         "daily limit",
         "daily quota",
     )
