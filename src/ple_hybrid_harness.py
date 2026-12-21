@@ -378,6 +378,261 @@ class DeliverablePackager:
         return None
 
     @staticmethod
+    def _extract_world_footprint_poly_2d(
+        entity: Any, unit_to_m: float = 1.0
+    ) -> Optional[Any]:
+        """
+        @definition : Construit le polygone 2D monde (m) d'un IfcBuilding via shapely.
+        @args/params : entity (Any) - entité IfcBuilding ; unit_to_m (float) - facteur vers mètres.
+        @return : Optional[Any] - shapely Polygon ou None si indisponible.
+        """
+        try:
+            from shapely.geometry import Polygon, box as shapely_box
+        except ImportError:
+            return None
+
+        base_mat: Any = None
+        placement = getattr(entity, "ObjectPlacement", None)
+        if placement is not None:
+            try:
+                from ifcopenshell.util.placement import get_local_placement
+
+                base_mat = get_local_placement(placement)
+            except Exception:
+                tx, ty, tz = 0.0, 0.0, 0.0
+                cur = placement
+                while cur is not None:
+                    rel_p = getattr(cur, "RelativePlacement", None)
+                    loc = getattr(rel_p, "Location", None) if rel_p else None
+                    coords = getattr(loc, "Coordinates", None) if loc else None
+                    if isinstance(coords, (list, tuple)) and len(coords) >= 2:
+                        tx += float(coords[0])
+                        ty += float(coords[1])
+                        tz += float(coords[2]) if len(coords) > 2 else 0.0
+                    cur = getattr(cur, "PlacementRelTo", None)
+                base_mat = [
+                    [1.0, 0.0, 0.0, tx],
+                    [0.0, 1.0, 0.0, ty],
+                    [0.0, 0.0, 1.0, tz],
+                    [0.0, 0.0, 0.0, 1.0],
+                ]
+
+        rep = getattr(entity, "Representation", None)
+        if rep is not None:
+            raw_items: List[Any] = []
+            for shape_rep in getattr(rep, "Representations", ()) or ():
+                for item in getattr(shape_rep, "Items", ()) or ():
+                    if hasattr(item, "is_a") and item.is_a("IfcMappedItem"):
+                        src = getattr(item, "MappingSource", None)
+                        mapped = (
+                            getattr(src, "MappedRepresentation", None) if src else None
+                        )
+                        for sub in getattr(mapped, "Items", ()) or ():
+                            raw_items.append(sub)
+                    else:
+                        raw_items.append(item)
+
+            for item in raw_items:
+                swept = getattr(item, "SweptArea", None)
+                if swept is None:
+                    continue
+                local_xy: List[Tuple[float, float]] = []
+                if hasattr(swept, "is_a") and swept.is_a("IfcRectangleProfileDef"):
+                    hx = abs(float(getattr(swept, "XDim", 0.0) or 0.0)) / 2.0
+                    hy = abs(float(getattr(swept, "YDim", 0.0) or 0.0)) / 2.0
+                    pos2d = getattr(swept, "Position", None)
+                    loc2d = getattr(pos2d, "Location", None) if pos2d else None
+                    c2d = (
+                        getattr(loc2d, "Coordinates", (0.0, 0.0))
+                        if loc2d
+                        else (0.0, 0.0)
+                    )
+                    cx = float(c2d[0]) if len(c2d) > 0 else 0.0
+                    cy = float(c2d[1]) if len(c2d) > 1 else 0.0
+                    local_xy = [
+                        (cx - hx, cy - hy),
+                        (cx + hx, cy - hy),
+                        (cx + hx, cy + hy),
+                        (cx - hx, cy + hy),
+                    ]
+                elif hasattr(swept, "is_a") and swept.is_a("IfcCircleProfileDef"):
+                    rad = abs(float(getattr(swept, "Radius", 0.0) or 0.0))
+                    pos2d = getattr(swept, "Position", None)
+                    loc2d = getattr(pos2d, "Location", None) if pos2d else None
+                    c2d = (
+                        getattr(loc2d, "Coordinates", (0.0, 0.0))
+                        if loc2d
+                        else (0.0, 0.0)
+                    )
+                    cx = float(c2d[0]) if len(c2d) > 0 else 0.0
+                    cy = float(c2d[1]) if len(c2d) > 1 else 0.0
+                    local_xy = [
+                        (
+                            cx + rad * math.cos(2.0 * math.pi * k / 16.0),
+                            cy + rad * math.sin(2.0 * math.pi * k / 16.0),
+                        )
+                        for k in range(16)
+                    ]
+                else:
+                    outer = getattr(swept, "OuterCurve", None)
+                    pts_obj = getattr(outer, "Points", None) if outer is not None else None
+                    coord_list = (
+                        getattr(pts_obj, "CoordList", pts_obj)
+                        if pts_obj is not None
+                        else None
+                    )
+                    if isinstance(coord_list, (list, tuple)):
+                        for pt in coord_list:
+                            coords = getattr(pt, "Coordinates", pt)
+                            if isinstance(coords, (list, tuple)) and len(coords) >= 2:
+                                local_xy.append((float(coords[0]), float(coords[1])))
+
+                if len(local_xy) < 3:
+                    continue
+
+                item_mat = base_mat
+                item_pos = getattr(item, "Position", None)
+                if item_pos is not None:
+                    try:
+                        from ifcopenshell.util.placement import get_axis2placement
+
+                        pos_mat = get_axis2placement(item_pos)
+                        item_mat = pos_mat if base_mat is None else (base_mat @ pos_mat)
+                    except Exception:
+                        pass
+
+                world_xy: List[Tuple[float, float]] = []
+                for lx, ly in local_xy:
+                    wx, wy, _ = DeliverablePackager._transform_point_4x4(
+                        item_mat, (lx, ly, 0.0)
+                    )
+                    world_xy.append((wx * unit_to_m, wy * unit_to_m))
+                poly = Polygon(world_xy)
+                if not poly.is_valid:
+                    poly = poly.buffer(0)
+                if poly.area > 0.0:
+                    return poly
+
+        aabb = DeliverablePackager._extract_entity_aabb_mm(entity, unit_to_m * 1000.0)
+        if aabb is not None:
+            return shapely_box(
+                aabb[0] / 1000.0,
+                aabb[1] / 1000.0,
+                aabb[3] / 1000.0,
+                aabb[4] / 1000.0,
+            )
+        return None
+
+    @staticmethod
+    def _extract_site_road_polylines(
+        model: Any,
+    ) -> List[Tuple[str, List[Tuple[float, float]], float]]:
+        """
+        @definition : Extrait les polylignes routières JSON stockées dans les Psets d'IfcSite (ex. DCD_Networks).
+        @args/params : model (Any) - modèle IFC ouvert via ifcopenshell.
+        @return : List[Tuple[str, List[Tuple[float, float]], float]] - liste de (road_id, points_xy, width_m).
+        """
+        roads: List[Tuple[str, List[Tuple[float, float]], float]] = []
+
+        def _parse_pts(raw_pts: Any) -> List[Tuple[float, float]]:
+            pts: List[Tuple[float, float]] = []
+            if isinstance(raw_pts, (list, tuple)):
+                for p in raw_pts:
+                    if isinstance(p, (list, tuple)) and len(p) >= 2:
+                        try:
+                            pts.append((float(p[0]), float(p[1])))
+                        except (TypeError, ValueError):
+                            continue
+                    elif isinstance(p, dict) and "x" in p and "y" in p:
+                        try:
+                            pts.append((float(p["x"]), float(p["y"])))
+                        except (TypeError, ValueError):
+                            continue
+            return pts
+
+        def _extract_entry(entry: Any, fallback_id: str) -> None:
+            if isinstance(entry, dict):
+                rid = str(
+                    entry.get("id")
+                    or entry.get("name")
+                    or entry.get("road_id")
+                    or fallback_id
+                )
+                width_m = 0.0
+                for wkey in ("width_m", "width"):
+                    wval = entry.get(wkey)
+                    if isinstance(wval, (int, float)) and not isinstance(wval, bool):
+                        width_m = float(wval)
+                        break
+                pts: List[Tuple[float, float]] = []
+                for pkey in (
+                    "points",
+                    "coords",
+                    "coordinates",
+                    "polyline",
+                    "path",
+                    "vertices",
+                ):
+                    if pkey in entry:
+                        pts = _parse_pts(entry[pkey])
+                        if len(pts) >= 2:
+                            break
+                if len(pts) < 2 and isinstance(entry.get("geometry"), dict):
+                    pts = _parse_pts(entry["geometry"].get("coordinates"))
+                if len(pts) < 2 and "start" in entry and "end" in entry:
+                    pts = _parse_pts([entry["start"], entry["end"]])
+                if len(pts) >= 2:
+                    roads.append((rid, pts, width_m))
+            elif isinstance(entry, (list, tuple)):
+                pts = _parse_pts(entry)
+                if len(pts) >= 2:
+                    roads.append((fallback_id, pts, 0.0))
+
+        for site in model.by_type("IfcSite"):
+            for rel in getattr(site, "IsDefinedBy", ()) or ():
+                pdef = getattr(rel, "RelatingPropertyDefinition", None)
+                if (
+                    pdef is None
+                    or not hasattr(pdef, "is_a")
+                    or not pdef.is_a("IfcPropertySet")
+                ):
+                    continue
+                for prop in getattr(pdef, "HasProperties", ()) or ():
+                    pname = str(getattr(prop, "Name", "") or "").lower()
+                    nom_val = getattr(prop, "NominalValue", None)
+                    raw_val = (
+                        getattr(nom_val, "wrappedValue", nom_val)
+                        if nom_val is not None
+                        else None
+                    )
+                    if not isinstance(raw_val, str):
+                        continue
+                    stripped = raw_val.strip()
+                    if not (
+                        stripped.startswith("{")
+                        or stripped.startswith("[")
+                        or any(tok in pname for tok in ("road", "network", "payload"))
+                    ):
+                        continue
+                    try:
+                        data = json.loads(stripped)
+                    except (json.JSONDecodeError, ValueError):
+                        continue
+
+                    if isinstance(data, dict) and "roads" in data:
+                        raw_roads = data["roads"]
+                        if isinstance(raw_roads, list):
+                            for idx, entry in enumerate(raw_roads):
+                                _extract_entry(entry, f"ROAD_{idx + 1}")
+                        elif isinstance(raw_roads, dict):
+                            for rkey, entry in raw_roads.items():
+                                _extract_entry(entry, str(rkey))
+                    elif isinstance(data, list) and "road" in pname:
+                        for idx, entry in enumerate(data):
+                            _extract_entry(entry, f"ROAD_{idx + 1}")
+        return roads
+
+    @staticmethod
     def _check_ifc_reference_contract(
         ifc_path: Path, reference_ifc: Path
     ) -> List[str]:
@@ -525,7 +780,14 @@ class DeliverablePackager:
                 if DeliverablePackager._get_ifc_length_unit(ifc_path) == "MILLIMETRE"
                 else 1.0
             )
-            gfa_keys = ("gfam2", "gfa_m2", "grossfloorarea", "gross_floor_area")
+            gfa_keys = (
+                "gfam2",
+                "gfa_m2",
+                "grossfloorarea",
+                "gross_floor_area",
+                "grossflooraream2",
+                "gross_floor_area_m2",
+            )
             for bldg in model.by_type("IfcBuilding"):
                 declared_gfa: Optional[float] = None
                 for rel in getattr(bldg, "IsDefinedBy", ()) or ():
@@ -573,6 +835,78 @@ class DeliverablePackager:
                         f"add matching IfcBuildingStorey entities under '{bname}' "
                         "or align footprint/GfaM2 per docs/ifc_contract.md)"
                     )
+
+            # E. Vérification 2D no_overlap entre emprises IfcBuilding
+            bldg_polys: List[Tuple[str, Any]] = []
+            for bldg in model.by_type("IfcBuilding"):
+                poly = DeliverablePackager._extract_world_footprint_poly_2d(
+                    bldg, unit_to_m=unit_to_m
+                )
+                if poly is not None and poly.area > 0.0:
+                    bname = str(
+                        getattr(bldg, "Name", None) or f"IfcBuilding#{bldg.id()}"
+                    )
+                    bldg_polys.append((bname, poly))
+
+            overlaps: List[str] = []
+            for i in range(len(bldg_polys)):
+                name_i, poly_i = bldg_polys[i]
+                for j in range(i + 1, len(bldg_polys)):
+                    name_j, poly_j = bldg_polys[j]
+                    try:
+                        inter_area = float(poly_i.intersection(poly_j).area)
+                    except Exception:
+                        continue
+                    if inter_area > 0.01:
+                        overlaps.append(
+                            f"{name_i} overlaps {name_j} ({inter_area:.1f} m2)"
+                        )
+            if overlaps:
+                issues.append(
+                    f"{ifc_path.name}: building footprint overlap detected "
+                    f"({'; '.join(overlaps[:5])}; separate all IfcBuilding footprints "
+                    "so intersection area == 0)"
+                )
+
+            # F. Vérification road_clear_of_buildings (routes IfcSite vs emprises IfcBuilding)
+            roads = DeliverablePackager._extract_site_road_polylines(model)
+            if roads and bldg_polys:
+                try:
+                    from shapely.geometry import LineString
+                except ImportError:
+                    LineString = None  # type: ignore[assignment]
+                if LineString is not None:
+                    road_crossings: List[str] = []
+                    for road_id, pts_xy, width_m in roads:
+                        if len(pts_xy) < 2:
+                            continue
+                        line = LineString(pts_xy)
+                        road_strip = (
+                            line.buffer(width_m / 2.0 - 0.1) if width_m > 0.2 else None
+                        )
+                        for bname, poly in bldg_polys:
+                            try:
+                                center_hit = (
+                                    line.crosses(poly)
+                                    or line.within(poly)
+                                    or float(line.intersection(poly).length) > 0.05
+                                )
+                                strip_hit = (
+                                    road_strip is not None
+                                    and float(road_strip.intersection(poly).area) > 0.05
+                                )
+                            except Exception:
+                                continue
+                            if center_hit or strip_hit:
+                                road_crossings.append(
+                                    f"road '{road_id}' crosses '{bname}'"
+                                )
+                    if road_crossings:
+                        issues.append(
+                            f"{ifc_path.name}: road_clear_of_buildings violation "
+                            f"({'; '.join(road_crossings[:5])}; route all roads clear "
+                            "of IfcBuilding footprints)"
+                        )
         except Exception:
             return issues
         return issues
@@ -1791,12 +2125,15 @@ def build_default_hooks(
             or "missing required Pset" in joined
             or "missing required properties" in joined
             or "GFA mismatch" in joined
+            or "building footprint overlap" in joined
+            or "road_clear_of_buildings" in joined
         ):
             hint += (
                 " Indice contrat IFC : inspecte docs/ifc_contract.md et docs/example.ifc ; "
                 "assigne la géométrie Body directement sur chaque IfcBuilding via "
-                "geometry.assign_representation(model, product=bldg, representation=rep) "
-                "et les Psets de site sur IfcSite."
+                "geometry.assign_representation(model, product=bldg, representation=rep), "
+                "les Psets de site sur IfcSite, et vérifie la séparation 2D des bâtiments "
+                "et des routes (shapely) avant d'écrire submission/model.ifc."
             )
         return (
             "[HOOK_AUDIT] ⚠️ Problèmes détectés sur les livrables générés : "

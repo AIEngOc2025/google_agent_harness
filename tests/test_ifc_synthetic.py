@@ -1375,3 +1375,134 @@ def test_hooks_enforce_building_gfa_consistency(tmp_path: Path) -> None:
     _write_gfa_ifc(model_ifc, declared_gfa=9100.0, n_storeys=2)
     assert hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path) is None
     assert hooks.run_pre_finish() == []
+
+
+def test_hooks_enforce_building_no_overlap_and_road_clearance(
+    tmp_path: Path,
+) -> None:
+    """
+    @definition : Vérifie les contrôles 2D no_overlap et road_clear_of_buildings dans les hooks post_tool/pre_finish.
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    import json
+    import ifcopenshell
+    import ifcopenshell.api
+    import numpy as np
+    from src.ple_hybrid_harness import (
+        DeliverablePackager,
+        HardConstraintGateVerifier,
+        build_default_hooks,
+    )
+
+    pytest.importorskip("ifcopenshell")
+    pytest.importorskip("shapely")
+
+    def _write_site_ifc(
+        target: Path, buildings: List[tuple], roads_payload: list
+    ) -> None:
+        model = ifcopenshell.file(schema="IFC4")
+        proj = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcProject", name="P"
+        )
+        ifcopenshell.api.run(
+            "unit.assign_unit", model, length={"is_metric": True, "raw": "METRE"}
+        )
+        site = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcSite", name="S"
+        )
+        ifcopenshell.api.run(
+            "aggregate.assign_object", model, products=[site], relating_object=proj
+        )
+        ctx = ifcopenshell.api.run("context.add_context", model, context_type="Model")
+        body = ifcopenshell.api.run(
+            "context.add_context",
+            model,
+            context_type="Model",
+            context_identifier="Body",
+            target_view="MODEL_VIEW",
+            parent=ctx,
+        )
+        for bname, x0, y0, w, d in buildings:
+            bldg = ifcopenshell.api.run(
+                "root.create_entity", model, ifc_class="IfcBuilding", name=bname
+            )
+            ifcopenshell.api.run(
+                "aggregate.assign_object", model, products=[bldg], relating_object=site
+            )
+            rep = ifcopenshell.api.run(
+                "geometry.add_slab_representation",
+                model,
+                context=body,
+                depth=6.0,
+                polyline=[(0.0, 0.0), (w, 0.0), (w, d), (0.0, d)],
+            )
+            ifcopenshell.api.run(
+                "geometry.assign_representation", model, product=bldg, representation=rep
+            )
+            mat = np.eye(4)
+            mat[0, 3], mat[1, 3] = x0, y0
+            ifcopenshell.api.run(
+                "geometry.edit_object_placement", model, product=bldg, matrix=mat
+            )
+        ps_s = ifcopenshell.api.run(
+            "pset.add_pset", model, product=site, name="DCD_Networks"
+        )
+        ifcopenshell.api.run(
+            "pset.edit_pset",
+            model,
+            pset=ps_s,
+            properties={"roads": json.dumps(roads_payload)},
+        )
+        model.write(str(target))
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir(parents=True)
+    _write_site_ifc(
+        docs_dir / "example.ifc",
+        buildings=[("REF_B", 0.0, 0.0, 10.0, 10.0)],
+        roads_payload=[{"id": "R0", "points": [[0.0, 20.0], [10.0, 20.0]]}],
+    )
+
+    sub_dir = tmp_path / "submission"
+    sub_dir.mkdir(parents=True)
+    model_ifc = sub_dir / "model.ifc"
+    model_ifc.write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+
+    packager = DeliverablePackager(
+        tmp_path, initial_files={"docs/example.ifc", "submission/model.ifc"}
+    )
+    verifier = HardConstraintGateVerifier(tmp_path / ".ple_scratch")
+    hooks = build_default_hooks(packager, verifier, tmp_path / ".ple_scratch")
+
+    # Cas 1 : DH_P1 et RET se chevauchent + ROAD1 traverse SUB
+    _write_site_ifc(
+        model_ifc,
+        buildings=[
+            ("DH_P1", 0.0, 0.0, 40.0, 20.0),
+            ("RET", 30.0, 5.0, 20.0, 20.0),
+            ("SUB", 80.0, 0.0, 20.0, 20.0),
+        ],
+        roads_payload=[{"id": "ROAD1", "points": [[0.0, 10.0], [110.0, 10.0]]}],
+    )
+    post_note = hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path)
+    assert post_note is not None and "[HOOK_AUDIT]" in post_note
+    assert "building footprint overlap" in post_note
+    assert "DH_P1 overlaps RET" in post_note
+    assert "road_clear_of_buildings" in post_note
+    assert "road 'ROAD1' crosses 'SUB'" in post_note
+    blockers = hooks.run_pre_finish()
+    assert len(blockers) == 1 and blockers[0]["action"] == "deliverable_gate"
+
+    # Cas 2 : bâtiments séparés et route décalée à y=30 => OK
+    _write_site_ifc(
+        model_ifc,
+        buildings=[
+            ("DH_P1", 0.0, 0.0, 40.0, 20.0),
+            ("RET", 50.0, 0.0, 20.0, 20.0),
+            ("SUB", 80.0, 0.0, 20.0, 20.0),
+        ],
+        roads_payload=[{"id": "ROAD1", "points": [[0.0, 30.0], [110.0, 30.0]]}],
+    )
+    assert hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path) is None
+    assert hooks.run_pre_finish() == []
