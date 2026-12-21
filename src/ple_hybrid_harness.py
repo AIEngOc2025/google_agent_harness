@@ -566,6 +566,7 @@ class DeliverablePackager:
                         break
                 pts: List[Tuple[float, float]] = []
                 for pkey in (
+                    "geom",
                     "points",
                     "coords",
                     "coordinates",
@@ -627,6 +628,15 @@ class DeliverablePackager:
                         elif isinstance(raw_roads, dict):
                             for rkey, entry in raw_roads.items():
                                 _extract_entry(entry, str(rkey))
+                    if isinstance(data, dict) and isinstance(data.get("networks"), list):
+                        for idx, entry in enumerate(data["networks"]):
+                            if not isinstance(entry, dict):
+                                continue
+                            entry_type = str(
+                                entry.get("type") or entry.get("kind") or ""
+                            ).lower()
+                            if "road" in entry_type:
+                                _extract_entry(entry, f"ROAD_{idx + 1}")
                     elif isinstance(data, list) and "road" in pname:
                         for idx, entry in enumerate(data):
                             _extract_entry(entry, f"ROAD_{idx + 1}")
@@ -634,11 +644,11 @@ class DeliverablePackager:
 
     @staticmethod
     def _check_ifc_reference_contract(
-        ifc_path: Path, reference_ifc: Path
+        ifc_path: Path, reference_ifc: Path, work_dir: Optional[Path] = None
     ) -> List[str]:
         """
-        @definition : Vérifie la parité géométrique (Body IfcBuilding), des Psets/propriétés et la cohérence GFA face à une référence.
-        @args/params : ifc_path (Path) - IFC livré ; reference_ifc (Path) - IFC de référence (ex. docs/example.ifc).
+        @definition : Vérifie la parité géométrique (Body IfcBuilding), des Psets/propriétés, la cohérence GFA/niveaux et les contraintes programmatiques d'agent_view.json.
+        @args/params : ifc_path (Path) - IFC livré ; reference_ifc (Path) - IFC de référence (ex. docs/example.ifc) ; work_dir (Optional[Path]) - racine du workspace.
         @return : List[str] - anomalies de contrat détectées (vide si conforme).
         """
         issues: List[str] = []
@@ -899,6 +909,7 @@ class DeliverablePackager:
 
             # E. Vérification 2D no_overlap entre emprises IfcBuilding
             bldg_polys: List[Tuple[str, Any]] = []
+            bldg_poly_by_id: Dict[int, Any] = {}
             for bldg in model.by_type("IfcBuilding"):
                 poly = DeliverablePackager._extract_world_footprint_poly_2d(
                     bldg, unit_to_m=unit_to_m
@@ -908,6 +919,7 @@ class DeliverablePackager:
                         getattr(bldg, "Name", None) or f"IfcBuilding#{bldg.id()}"
                     )
                     bldg_polys.append((bname, poly))
+                    bldg_poly_by_id[bldg.id()] = poly
 
             overlaps: List[str] = []
             for i in range(len(bldg_polys)):
@@ -968,6 +980,103 @@ class DeliverablePackager:
                             f"({'; '.join(road_crossings[:5])}; route all roads clear "
                             "of IfcBuilding footprints)"
                         )
+
+            # G. Vérification programme & parcelle depuis agent_view.json (aspect_max, min_area_m2, parcel)
+            agent_view_path = (
+                (work_dir or reference_ifc.parent.parent) / "agent_view.json"
+            )
+            if agent_view_path.is_file() and bldg_poly_by_id:
+                try:
+                    av_data = json.loads(agent_view_path.read_text(encoding="utf-8"))
+                except Exception:
+                    av_data = {}
+                if isinstance(av_data, dict):
+                    prog_by_id: Dict[str, Dict[str, Any]] = {}
+                    for item in av_data.get("program") or []:
+                        if isinstance(item, dict) and item.get("id"):
+                            prog_by_id[str(item["id"])] = item
+                    parcel_poly: Any = None
+                    raw_parcel = (av_data.get("site") or {}).get("parcel")
+                    if isinstance(raw_parcel, list) and len(raw_parcel) >= 3:
+                        try:
+                            from shapely.geometry import Polygon as ShapelyPolygon
+
+                            parcel_pts = [
+                                (float(p[0]), float(p[1]))
+                                for p in raw_parcel
+                                if isinstance(p, (list, tuple)) and len(p) >= 2
+                            ]
+                            if len(parcel_pts) >= 3:
+                                cand = ShapelyPolygon(parcel_pts)
+                                if cand.is_valid and cand.area > 0.0:
+                                    parcel_poly = cand
+                        except Exception:
+                            parcel_poly = None
+                    for bldg in model.by_type("IfcBuilding"):
+                        poly = bldg_poly_by_id.get(bldg.id())
+                        if poly is None:
+                            continue
+                        bname = str(
+                            getattr(bldg, "Name", None) or f"IfcBuilding#{bldg.id()}"
+                        )
+                        layout_id = bname
+                        for rel in getattr(bldg, "IsDefinedBy", ()) or ():
+                            pdef = getattr(rel, "RelatingPropertyDefinition", None)
+                            if (
+                                pdef is None
+                                or not hasattr(pdef, "is_a")
+                                or not pdef.is_a("IfcPropertySet")
+                                or str(getattr(pdef, "Name", "") or "") != "DCD_Layout"
+                            ):
+                                continue
+                            for prop in getattr(pdef, "HasProperties", ()) or ():
+                                if str(getattr(prop, "Name", "") or "") == "LayoutId":
+                                    nom_val = getattr(prop, "NominalValue", None)
+                                    raw_val = (
+                                        getattr(nom_val, "wrappedValue", nom_val)
+                                        if nom_val is not None
+                                        else None
+                                    )
+                                    if raw_val:
+                                        layout_id = str(raw_val)
+                        spec = prog_by_id.get(layout_id) or prog_by_id.get(bname)
+                        if spec:
+                            aspect_max = spec.get("aspect_max")
+                            if (
+                                isinstance(aspect_max, (int, float))
+                                and not isinstance(aspect_max, bool)
+                                and float(aspect_max) > 0.0
+                            ):
+                                minx, miny, maxx, maxy = poly.bounds
+                                dx = maxx - minx
+                                dy = maxy - miny
+                                aspect = max(dx, dy) / max(min(dx, dy), 1e-6)
+                                if aspect > float(aspect_max) + 1e-6:
+                                    issues.append(
+                                        f"{ifc_path.name}: IfcBuilding '{layout_id}' "
+                                        f"aspect violation (bbox aspect {aspect:.2f} > "
+                                        f"{aspect_max}; reshape footprint so "
+                                        f"max(dx, dy)/min(dx, dy) <= {aspect_max})"
+                                    )
+                            min_area = spec.get("min_area_m2")
+                            if (
+                                isinstance(min_area, (int, float))
+                                and not isinstance(min_area, bool)
+                                and float(min_area) > 0.0
+                            ):
+                                if poly.area < float(min_area) - 1e-2:
+                                    issues.append(
+                                        f"{ifc_path.name}: IfcBuilding '{layout_id}' "
+                                        f"min_area_m2 violation (measured "
+                                        f"{poly.area:.1f} m2 < {min_area} m2)"
+                                    )
+                        if parcel_poly is not None and not parcel_poly.buffer(
+                            0.05
+                        ).contains(poly):
+                            issues.append(
+                                f"{ifc_path.name}: IfcBuilding '{layout_id}' "
+                                "outside site parcel boundary"
+                            )
         except Exception:
             return issues
         return issues
@@ -2022,7 +2131,9 @@ class DeliverablePackager:
                     if unit_err:
                         ifc_errors.append(unit_err)
                     ifc_errors.extend(
-                        self._check_ifc_reference_contract(ifc_file, ref_example_ifc)
+                        self._check_ifc_reference_contract(
+                            ifc_file, ref_example_ifc, work_dir=self.output_dir
+                        )
                     )
                 if self._initial_solution_sha256 is not None:
                     mep_err = self._check_ifc_mep_segments(ifc_file)
@@ -2189,6 +2300,9 @@ def build_default_hooks(
             or "storey_elevs" in joined
             or "building footprint overlap" in joined
             or "road_clear_of_buildings" in joined
+            or "aspect violation" in joined
+            or "min_area_m2 violation" in joined
+            or "outside site parcel" in joined
         ):
             hint += (
                 " Indice contrat IFC : inspecte docs/ifc_contract.md et docs/example.ifc ; "

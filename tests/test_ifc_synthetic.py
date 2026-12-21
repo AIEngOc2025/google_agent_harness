@@ -1651,3 +1651,153 @@ def test_hooks_enforce_storey_elevations_inside_building_solid(tmp_path: Path) -
     _write_storey_ifc(model_ifc, elevs=[0.0, 5.0])
     assert hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path) is None
     assert hooks.run_pre_finish() == []
+
+
+def test_hooks_enforce_dcd_networks_geom_and_program_aspect(tmp_path: Path) -> None:
+    """
+    @definition : Vérifie le parsing DCD_Networks.json (networks/geom filtré sur type='road') et les contrôles aspect_max/min_area_m2/parcel issus d'agent_view.json.
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    import json
+    import ifcopenshell
+    import ifcopenshell.api
+    import numpy as np
+    from src.ple_hybrid_harness import (
+        DeliverablePackager,
+        HardConstraintGateVerifier,
+        build_default_hooks,
+    )
+
+    pytest.importorskip("ifcopenshell")
+    pytest.importorskip("shapely")
+
+    def _write_contract_ifc(
+        target: Path, dx: float, dy: float, networks_payload: dict
+    ) -> None:
+        """
+        @definition : Génère un IFC4 avec DH_P1 (dx x dy) et DCD_Networks.json sur IfcSite.
+        @args/params : target (Path) - fichier cible ; dx, dy (float) - dimensions en m ; networks_payload (dict) - payload JSON.
+        @return : None.
+        """
+        model = ifcopenshell.file(schema="IFC4")
+        proj = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcProject", name="P"
+        )
+        ifcopenshell.api.run(
+            "unit.assign_unit", model, length={"is_metric": True, "raw": "METRE"}
+        )
+        ctx = ifcopenshell.api.run("context.add_context", model, context_type="Model")
+        body = ifcopenshell.api.run(
+            "context.add_context",
+            model,
+            context_type="Model",
+            context_identifier="Body",
+            target_view="MODEL_VIEW",
+            parent=ctx,
+        )
+        site = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcSite", name="S"
+        )
+        ifcopenshell.api.run(
+            "aggregate.assign_object", model, products=[site], relating_object=proj
+        )
+        bldg = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcBuilding", name="DH_P1"
+        )
+        ifcopenshell.api.run(
+            "aggregate.assign_object", model, products=[bldg], relating_object=site
+        )
+        rep = ifcopenshell.api.run(
+            "geometry.add_slab_representation",
+            model,
+            context=body,
+            depth=8.0,
+            polyline=[(10.0, 10.0), (10.0 + dx, 10.0), (10.0 + dx, 10.0 + dy), (10.0, 10.0 + dy)],
+        )
+        ifcopenshell.api.run(
+            "geometry.assign_representation", model, product=bldg, representation=rep
+        )
+        ifcopenshell.api.run(
+            "geometry.edit_object_placement", model, product=bldg, matrix=np.eye(4)
+        )
+        ps_s = ifcopenshell.api.run(
+            "pset.add_pset", model, product=site, name="DCD_Networks"
+        )
+        ifcopenshell.api.run(
+            "pset.edit_pset",
+            model,
+            pset=ps_s,
+            properties={"json": json.dumps(networks_payload)},
+        )
+        model.write(str(target))
+
+    # Création d'agent_view.json avec parcelle et aspect_max=2.5
+    agent_view = {
+        "site": {"parcel": [[0, 0], [320, 0], [320, 280], [0, 280]]},
+        "program": [{"id": "DH_P1", "min_area_m2": 4500, "aspect_max": 2.5}],
+    }
+    (tmp_path / "agent_view.json").write_text(
+        json.dumps(agent_view), encoding="utf-8"
+    )
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir(parents=True)
+    _write_contract_ifc(
+        docs_dir / "example.ifc",
+        dx=50.0,
+        dy=50.0,
+        networks_payload={
+            "networks": [
+                {"id": "EX_road", "type": "road", "width_m": 6.0, "geom": [[0.0, 90.0], [100.0, 90.0]]}
+            ]
+        },
+    )
+
+    sub_dir = tmp_path / "submission"
+    sub_dir.mkdir(parents=True)
+    model_ifc = sub_dir / "model.ifc"
+    model_ifc.write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+
+    packager = DeliverablePackager(
+        tmp_path, initial_files={"docs/example.ifc", "submission/model.ifc"}
+    )
+    verifier = HardConstraintGateVerifier(tmp_path / ".ple_scratch")
+    hooks = build_default_hooks(packager, verifier, tmp_path / ".ple_scratch")
+
+    # Cas 1 : DH_P1 150x30 (aspect=5.0 > 2.5) + road_1 traverse DH_P1 (mv_1 ignoré)
+    _write_contract_ifc(
+        model_ifc,
+        dx=150.0,
+        dy=30.0,
+        networks_payload={
+            "networks": [
+                {"id": "road_1", "type": "road", "width_m": 6.0, "geom": [[0.0, 25.0], [200.0, 25.0]]},
+                {"id": "mv_1", "type": "mv_power", "width_m": 0.0, "geom": [[0.0, 25.0], [200.0, 25.0]]},
+            ]
+        },
+    )
+    post_note = hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path)
+    assert post_note is not None and "[HOOK_AUDIT]" in post_note
+    assert "road_clear_of_buildings" in post_note
+    assert "road 'road_1' crosses 'DH_P1'" in post_note
+    assert "mv_1" not in post_note
+    assert "aspect violation" in post_note
+    assert "5.00 > 2.5" in post_note
+    blockers = hooks.run_pre_finish()
+    assert len(blockers) == 1 and blockers[0]["action"] == "deliverable_gate"
+
+    # Cas 2 : DH_P1 90x50 (area=4500, aspect=1.8 <= 2.5) + road_1 dégagée à y=90 => OK
+    _write_contract_ifc(
+        model_ifc,
+        dx=90.0,
+        dy=50.0,
+        networks_payload={
+            "networks": [
+                {"id": "road_1", "type": "road", "width_m": 6.0, "geom": [[0.0, 90.0], [200.0, 90.0]]},
+                {"id": "mv_1", "type": "mv_power", "width_m": 0.0, "geom": [[0.0, 25.0], [200.0, 25.0]]},
+            ]
+        },
+    )
+    assert hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path) is None
+    assert hooks.run_pre_finish() == []
