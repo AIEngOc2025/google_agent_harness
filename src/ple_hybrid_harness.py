@@ -857,21 +857,34 @@ class DeliverablePackager:
                     continue
                 zmin_m = bldg_aabb_mm[2] / 1000.0
                 zmax_m = bldg_aabb_mm[5] / 1000.0
+                elevs_m = [raw_e * unit_to_m for raw_e in storey_elevs_raw]
+                bname = str(
+                    getattr(bldg, "Name", None) or f"IfcBuilding#{bldg.id()}"
+                )
                 # Tolérance de 50 mm pour éviter les faux positifs d'arrondi flottant
                 bad_elevs = [
-                    round(raw_e * unit_to_m, 3)
-                    for raw_e in storey_elevs_raw
-                    if not (zmin_m - 0.05 <= raw_e * unit_to_m < zmax_m - 0.05)
+                    round(e, 3)
+                    for e in elevs_m
+                    if not (zmin_m - 0.05 <= e < zmax_m - 0.05)
                 ]
                 if bad_elevs:
-                    bname = str(
-                        getattr(bldg, "Name", None) or f"IfcBuilding#{bldg.id()}"
-                    )
                     issues.append(
                         f"{ifc_path.name}: IfcBuilding '{bname}' storey_elevs out of "
                         f"solid range z=[{zmin_m:.2f}, {zmax_m:.2f}] m "
                         f"(invalid Elevation={bad_elevs}; set each "
                         "IfcBuildingStorey.Elevation strictly inside [zmin, zmax))"
+                    )
+                # Rejet des élévations dupliquées ou quasi identiques (< 50 mm)
+                sorted_elevs = sorted(elevs_m)
+                if len(sorted_elevs) >= 2 and any(
+                    (sorted_elevs[i + 1] - sorted_elevs[i]) < 0.05
+                    for i in range(len(sorted_elevs) - 1)
+                ):
+                    issues.append(
+                        f"{ifc_path.name}: IfcBuilding '{bname}' storey_elevs has "
+                        f"duplicate storey elevations ({[round(e, 3) for e in sorted_elevs]} m); "
+                        f"assign strictly distinct Elevation values evenly spaced inside "
+                        f"[{zmin_m:.2f}, {zmax_m:.2f}) m, e.g. zmin + k * (zmax - zmin) / n_storeys"
                     )
 
             # E. Vérification 2D no_overlap entre emprises IfcBuilding

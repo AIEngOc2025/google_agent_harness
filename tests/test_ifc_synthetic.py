@@ -1622,6 +1622,16 @@ def test_hooks_enforce_storey_elevations_inside_building_solid(tmp_path: Path) -
     blockers = hooks.run_pre_finish()
     assert len(blockers) == 1 and blockers[0]["action"] == "deliverable_gate"
 
+    # Cas 1b : élévations dupliquées [0.0, 0.0] dans [0, 10) => rejeté
+    _write_storey_ifc(model_ifc, elevs=[0.0, 0.0])
+    post_note = hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path)
+    assert post_note is not None and "[HOOK_AUDIT]" in post_note
+    assert "storey_elevs" in post_note
+    assert "duplicate storey elevations" in post_note
+    assert "DH_P2" in post_note
+    blockers = hooks.run_pre_finish()
+    assert len(blockers) == 1 and blockers[0]["action"] == "deliverable_gate"
+
     # Cas 2 : Elevation=0.0 et 5.0 strictement dans [0, 10) => accepté
     _write_storey_ifc(model_ifc, elevs=[0.0, 5.0])
     assert hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path) is None
