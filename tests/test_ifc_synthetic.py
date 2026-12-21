@@ -1959,6 +1959,7 @@ def test_hooks_enforce_exclusions_and_frontage_road_connectivity(
     assert post_note is not None and "[HOOK_AUDIT]" in post_note
     assert "exclusion_zone violation" in post_note
     assert "DH_P1~WET1" in post_note
+    assert "WET1 bbox x=" in post_note
     assert "road 'road_1' exclusion_zone violation" in post_note
     assert "road_frontage_connected violation" in post_note
     blockers = hooks.run_pre_finish()
@@ -1976,6 +1977,162 @@ def test_hooks_enforce_exclusions_and_frontage_road_connectivity(
                 {"id": "road_1", "type": "road", "width_m": 6.0, "geom": [[80.0, 0.0], [80.0, 65.0]]},
                 {"id": "road_2", "type": "road", "width_m": 6.0, "geom": [[80.0, 65.5], [20.0, 75.0]]},
             ]
+        },
+    )
+    assert hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path) is None
+    assert hooks.run_pre_finish() == []
+
+
+def test_hooks_enforce_dcd_networks_schema(tmp_path: Path) -> None:
+    """
+    @definition : Vérifie la validation structurelle de DCD_Networks.json (networks/graph) face à output_schema.
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    import json
+    import ifcopenshell
+    import ifcopenshell.api
+    import numpy as np
+    from src.ple_hybrid_harness import (
+        DeliverablePackager,
+        HardConstraintGateVerifier,
+        build_default_hooks,
+    )
+
+    pytest.importorskip("ifcopenshell")
+    pytest.importorskip("shapely")
+
+    def _write_schema_ifc(target: Path, payload: dict) -> None:
+        """
+        @definition : Génère un IFC4 minimal avec DH_P1 et DCD_Networks.json sur IfcSite.
+        @args/params : target (Path) - fichier cible ; payload (dict) - contenu JSON de DCD_Networks.
+        @return : None.
+        """
+        model = ifcopenshell.file(schema="IFC4")
+        proj = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcProject", name="P"
+        )
+        ifcopenshell.api.run(
+            "unit.assign_unit", model, length={"is_metric": True, "raw": "METRE"}
+        )
+        ctx = ifcopenshell.api.run("context.add_context", model, context_type="Model")
+        body = ifcopenshell.api.run(
+            "context.add_context",
+            model,
+            context_type="Model",
+            context_identifier="Body",
+            target_view="MODEL_VIEW",
+            parent=ctx,
+        )
+        site = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcSite", name="S"
+        )
+        ifcopenshell.api.run(
+            "aggregate.assign_object", model, products=[site], relating_object=proj
+        )
+        bldg = ifcopenshell.api.run(
+            "root.create_entity", model, ifc_class="IfcBuilding", name="DH_P1"
+        )
+        ifcopenshell.api.run(
+            "aggregate.assign_object", model, products=[bldg], relating_object=site
+        )
+        rep = ifcopenshell.api.run(
+            "geometry.add_slab_representation",
+            model,
+            context=body,
+            depth=8.0,
+            polyline=[(20.0, 20.0), (60.0, 20.0), (60.0, 60.0), (20.0, 60.0)],
+        )
+        ifcopenshell.api.run(
+            "geometry.assign_representation", model, product=bldg, representation=rep
+        )
+        ifcopenshell.api.run(
+            "geometry.edit_object_placement", model, product=bldg, matrix=np.eye(4)
+        )
+        ps_s = ifcopenshell.api.run(
+            "pset.add_pset", model, product=site, name="DCD_Networks"
+        )
+        ifcopenshell.api.run(
+            "pset.edit_pset",
+            model,
+            pset=ps_s,
+            properties={"json": json.dumps(payload)},
+        )
+        model.write(str(target))
+
+    # Définition d'agent_view.json avec output_schema networks + graph
+    agent_view = {
+        "output_schema": {
+            "networks": [{"id": "str", "type": "road | mv_power", "geom": "[[x,y],...]"}],
+            "graph": {"nodes": "list[str]", "edges": [{"u": "str", "v": "str", "type": "str"}]},
+        },
+        "site": {"parcel": [[0, 0], [320, 0], [320, 280], [0, 280]]},
+        "program": [{"id": "DH_P1", "min_area_m2": 1000}],
+    }
+    (tmp_path / "agent_view.json").write_text(
+        json.dumps(agent_view), encoding="utf-8"
+    )
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir(parents=True)
+    _write_schema_ifc(
+        docs_dir / "example.ifc",
+        payload={
+            "networks": [
+                {"id": "r1", "type": "road", "width_m": 6.0, "geom": [[0, 0], [10, 0]]}
+            ],
+            "graph": {"nodes": ["DH_P1"], "edges": []},
+        },
+    )
+
+    sub_dir = tmp_path / "submission"
+    sub_dir.mkdir(parents=True)
+    model_ifc = sub_dir / "model.ifc"
+    model_ifc.write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+
+    packager = DeliverablePackager(
+        tmp_path, initial_files={"docs/example.ifc", "submission/model.ifc"}
+    )
+    verifier = HardConstraintGateVerifier(tmp_path / ".ple_scratch")
+    hooks = build_default_hooks(packager, verifier, tmp_path / ".ple_scratch")
+
+    # Cas 1 : networks et graph mal typés (cause typique d'AttributeError côté grader)
+    _write_schema_ifc(
+        model_ifc, payload={"networks": ["not_a_dict"], "graph": ["not_a_dict"]}
+    )
+    post_note = hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path)
+    assert post_note is not None and "[HOOK_AUDIT]" in post_note
+    assert "networks_schema violation" in post_note
+    blockers = hooks.run_pre_finish()
+    assert len(blockers) == 1 and blockers[0]["action"] == "deliverable_gate"
+
+    # Cas 2 : graph.edges contient des chaînes au lieu de dicts
+    _write_schema_ifc(
+        model_ifc,
+        payload={
+            "networks": [
+                {"id": "mv_1", "type": "mv_power", "geom": [[0, 0], [10, 0]]}
+            ],
+            "graph": {"nodes": ["DH_P1", "SUB"], "edges": ["SUB->DH_P1"]},
+        },
+    )
+    post_note = hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path)
+    assert post_note is not None and "networks_schema violation" in post_note
+    assert "edges" in post_note
+
+    # Cas 3 : schéma conforme avec référence 'via' valide => OK
+    _write_schema_ifc(
+        model_ifc,
+        payload={
+            "networks": [
+                {"id": "mv_1", "type": "mv_power", "geom": [[0, 0], [10, 0]]}
+            ],
+            "graph": {
+                "nodes": ["DH_P1", "SUB"],
+                "edges": [
+                    {"u": "SUB", "v": "DH_P1", "type": "power_feed", "via": "mv_1"}
+                ],
+            },
         },
     )
     assert hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path) is None

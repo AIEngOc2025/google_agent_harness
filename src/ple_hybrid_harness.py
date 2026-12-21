@@ -1132,6 +1132,7 @@ class DeliverablePackager:
                                 else 0.0
                             )
                             blocks_roads = bool(excl.get("blocks_roads", False))
+                            ex_minx, ex_miny, ex_maxx, ex_maxy = excl_poly.bounds
                             for layout_id, poly in bldg_checked:
                                 try:
                                     dist = float(poly.distance(excl_poly))
@@ -1146,7 +1147,9 @@ class DeliverablePackager:
                                     issues.append(
                                         f"{ifc_path.name}: IfcBuilding '{layout_id}' "
                                         f"exclusion_zone violation ({layout_id}~{eid} "
-                                        f"distance {dist:.2f} m < buffer {buf_m:.1f} m)"
+                                        f"distance {dist:.2f} m < buffer {buf_m:.1f} m; "
+                                        f"{eid} bbox x=[{ex_minx:.1f},{ex_maxx:.1f}], "
+                                        f"y=[{ex_miny:.1f},{ex_maxy:.1f}])"
                                     )
                             if (
                                 blocks_roads
@@ -1245,6 +1248,186 @@ class DeliverablePackager:
                                         f"entrance: {', '.join(unreached[:5])}; "
                                         "join road segments within 2.0 m)"
                                     )
+
+                    # Validation structurelle du payload DCD_Networks.json selon output_schema
+                    out_schema = av_data.get("output_schema")
+                    if isinstance(out_schema, dict) and (
+                        "networks" in out_schema or "graph" in out_schema
+                    ):
+                        site_payload: Optional[Dict[str, Any]] = None
+                        fallback_payload: Optional[Dict[str, Any]] = None
+                        for site in model.by_type("IfcSite"):
+                            for rel in getattr(site, "IsDefinedBy", ()) or ():
+                                pdef = getattr(rel, "RelatingPropertyDefinition", None)
+                                if (
+                                    pdef is None
+                                    or not hasattr(pdef, "is_a")
+                                    or not pdef.is_a("IfcPropertySet")
+                                ):
+                                    continue
+                                pset_name = str(getattr(pdef, "Name", "") or "")
+                                for prop in getattr(pdef, "HasProperties", ()) or ():
+                                    pname = str(getattr(prop, "Name", "") or "")
+                                    nom_val = getattr(prop, "NominalValue", None)
+                                    raw_val = (
+                                        getattr(nom_val, "wrappedValue", nom_val)
+                                        if nom_val is not None
+                                        else None
+                                    )
+                                    if not isinstance(raw_val, str):
+                                        continue
+                                    stripped = raw_val.strip()
+                                    if not stripped.startswith("{"):
+                                        continue
+                                    try:
+                                        parsed = json.loads(stripped)
+                                    except (json.JSONDecodeError, ValueError):
+                                        continue
+                                    if isinstance(parsed, dict):
+                                        if (
+                                            pset_name == "DCD_Networks"
+                                            and pname.lower() == "json"
+                                        ):
+                                            site_payload = parsed
+                                            break
+                                        if fallback_payload is None:
+                                            fallback_payload = parsed
+                                if site_payload is not None:
+                                    break
+                            if site_payload is not None:
+                                break
+                        if site_payload is None:
+                            site_payload = fallback_payload
+
+                        if site_payload is None:
+                            issues.append(
+                                f"{ifc_path.name}: networks_schema violation "
+                                "(IfcSite missing valid JSON object payload matching "
+                                "output_schema)"
+                            )
+                        else:
+                            net_ids: Set[str] = set()
+                            if "networks" in out_schema:
+                                raw_nets = site_payload.get("networks")
+                                if not isinstance(raw_nets, list):
+                                    issues.append(
+                                        f"{ifc_path.name}: networks_schema violation "
+                                        "('networks' must be a JSON list of dicts)"
+                                    )
+                                else:
+                                    net_errs = 0
+                                    for idx, net in enumerate(raw_nets):
+                                        if not isinstance(net, dict):
+                                            if net_errs < 3:
+                                                issues.append(
+                                                    f"{ifc_path.name}: networks_schema violation "
+                                                    f"('networks[{idx}]' must be a dict)"
+                                                )
+                                            net_errs += 1
+                                            continue
+                                        nid = net.get("id")
+                                        ntype = net.get("type")
+                                        if (
+                                            not isinstance(nid, str)
+                                            or not nid.strip()
+                                            or not isinstance(ntype, str)
+                                            or not ntype.strip()
+                                        ):
+                                            if net_errs < 3:
+                                                issues.append(
+                                                    f"{ifc_path.name}: networks_schema violation "
+                                                    f"('networks[{idx}]' requires non-empty "
+                                                    "string 'id' and 'type')"
+                                                )
+                                            net_errs += 1
+                                            continue
+                                        raw_geom = net.get("geom")
+                                        if isinstance(raw_geom, dict) and isinstance(
+                                            raw_geom.get("coordinates"), (list, tuple)
+                                        ):
+                                            raw_geom = raw_geom["coordinates"]
+                                        valid_pts = 0
+                                        if isinstance(raw_geom, (list, tuple)):
+                                            for pt in raw_geom:
+                                                if (
+                                                    isinstance(pt, (list, tuple))
+                                                    and len(pt) >= 2
+                                                    and isinstance(pt[0], (int, float))
+                                                    and not isinstance(pt[0], bool)
+                                                    and isinstance(pt[1], (int, float))
+                                                    and not isinstance(pt[1], bool)
+                                                ):
+                                                    valid_pts += 1
+                                        if valid_pts < 2:
+                                            if net_errs < 3:
+                                                issues.append(
+                                                    f"{ifc_path.name}: networks_schema violation "
+                                                    f"('networks[{idx}]' '{nid}' requires 'geom' "
+                                                    "with >= 2 numeric [x, y] points)"
+                                                )
+                                            net_errs += 1
+                                            continue
+                                        net_ids.add(nid)
+
+                            if "graph" in out_schema:
+                                raw_graph = site_payload.get("graph")
+                                if not isinstance(raw_graph, dict):
+                                    issues.append(
+                                        f"{ifc_path.name}: networks_schema violation "
+                                        "('graph' must be a JSON dict with 'nodes' and 'edges')"
+                                    )
+                                else:
+                                    raw_nodes = raw_graph.get("nodes")
+                                    if not isinstance(raw_nodes, list) or not all(
+                                        isinstance(n, str) for n in raw_nodes
+                                    ):
+                                        issues.append(
+                                            f"{ifc_path.name}: networks_schema violation "
+                                            "('graph.nodes' must be a list of strings)"
+                                        )
+                                    raw_edges = raw_graph.get("edges")
+                                    if not isinstance(raw_edges, list):
+                                        issues.append(
+                                            f"{ifc_path.name}: networks_schema violation "
+                                            "('graph.edges' must be a list of dicts)"
+                                        )
+                                    else:
+                                        edge_errs = 0
+                                        for eidx, edge in enumerate(raw_edges):
+                                            if (
+                                                not isinstance(edge, dict)
+                                                or not isinstance(edge.get("u"), str)
+                                                or not edge.get("u")
+                                                or not isinstance(edge.get("v"), str)
+                                                or not edge.get("v")
+                                                or not isinstance(edge.get("type"), str)
+                                                or not edge.get("type")
+                                            ):
+                                                if edge_errs < 3:
+                                                    issues.append(
+                                                        f"{ifc_path.name}: networks_schema violation "
+                                                        f"('graph.edges[{eidx}]' items must be "
+                                                        "dicts with string keys 'u', 'v', 'type')"
+                                                    )
+                                                edge_errs += 1
+                                                continue
+                                            if (
+                                                edge["type"]
+                                                in ("power_feed", "utility_feed")
+                                                and net_ids
+                                            ):
+                                                via = edge.get("via")
+                                                if (
+                                                    not isinstance(via, str)
+                                                    or via not in net_ids
+                                                ):
+                                                    if edge_errs < 3:
+                                                        issues.append(
+                                                            f"{ifc_path.name}: networks_schema violation "
+                                                            f"(edge ({edge['u']}->{edge['v']}) 'via' "
+                                                            "must reference a valid network id)"
+                                                        )
+                                                    edge_errs += 1
         except Exception:
             return issues
         return issues
@@ -2473,6 +2656,7 @@ def build_default_hooks(
             or "outside site parcel" in joined
             or "exclusion_zone violation" in joined
             or "road_frontage_connected" in joined
+            or "networks_schema violation" in joined
         ):
             hint += (
                 " Indice contrat IFC : inspecte docs/ifc_contract.md et docs/example.ifc ; "
