@@ -789,6 +789,8 @@ contrôleur et du vérificateur reste donc non démontrée.
 | `5505efa` / `a04869f` / `0042b7c` | `SEMANTICS_INVALID` | Sémantique | `0.000` | `0.000` | `storey_elevs` (hors solide / dupliqués / `None`) |
 | `48baee8` | `GEOMETRY_INVALID` | Géométrie | `0.000` | `0.000` | `road_clear_of_buildings` (x5) + `aspect` (x2) |
 | **`2fd3ebf`** | **`INFEASIBLE`** | **`3_constraints`** | **`0.471` (`8/17`)** | **`0.235`** | `c1, c4, c5, c8, c9, c10, c11, c13, c14` |
+| `64df00c` | `GEOMETRY_INVALID` | Géométrie (timeout `3000 s`) | `0.000` | `0.000` | `road_1` traversant `DH1`/`SUB`/`GEN`/`DH2` (centroïdes, `16384` tokens) |
+| `5b697aa` | `GRADER_ERROR` | Extraction OK (timeout `3000 s`) | `0.000` | `0.000` | `AttributeError` (`DCD_Networks.json`), `road_clear_of_buildings` résolu |
 
 - **Run `2fd3ebf` (`6` P1 + `27` P2, `submission/model.ifc` `10 369` octets, `attempts: []`)** :
   - `1_schema: PASS`, `2_geometry: PASS` (`unit_scale_m: 1.0`, `scene_extent_m: 300.0`, `n_buildings: 7`).
@@ -797,3 +799,18 @@ contrôleur et du vérificateur reste donc non démontrée.
 - **Extension `Check G` & renforcement `ple-civil-engineering`** :
   - Ajout dans [`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py) des contrôles `site.exclusions` (`buffer_m` + `blocks_roads`) et `road_frontage_connected` (BFS `<= 2.0 m` depuis `frontage_edge`).
   - Mise à jour synchronisée de [`src/skills/ple_civil_engineering/SKILL.md`](../src/skills/ple_civil_engineering/SKILL.md) et [`adk-ple-harness/app/skills/ple_civil_engineering/SKILL.md`](../adk-ple-harness/app/skills/ple_civil_engineering/SKILL.md) pour guider le dimensionnement dynamique `RET`, la connexité voirie/MV par phase et l'optimisation acoustique/écran 3D avant écriture de l'IFC.
+
+### Durcissement de fin de journée (`5b697aa`, `e434da8`)
+
+- **Commit `5b697aa` (`73 passed, 2 skipped` + `13 passed`)** :
+  - `Check F` (`road_clear_of_buildings`) enrichi avec les boîtes 2D `(bbox x=[...], y=[...])` des bâtiments traversés, la demi-largeur exacte `width_m / 2.0`, le support GeoJSON `geom.coordinates` dans `_parse_pts()` et la consigne explicite anti-centroïdes.
+  - Recette de routage en espace libre ajoutée aux deux copies de `ple_civil_engineering/SKILL.md`.
+  - Abaissement de `LOCAL_LLM_MAX_OUTPUT_TOKENS` par défaut de `16384` à **`8192`** dans [`scripts/run_kaggle_gpu_gemma4.py`](../scripts/run_kaggle_gpu_gemma4.py) pour augmenter le nombre de tours utiles dans les `3000 s`.
+- **Commit `e434da8` (`74 passed, 2 skipped` + `13 passed`)** :
+  - Validation structurelle générique de `DCD_Networks.json` pilotée par `agent_view.json["output_schema"]` (`networks: list[dict]` avec `id`/`type`/`geom` numériques, `graph: dict{nodes: list[str], edges: list[dict]}` avec `u`/`v`/`type` et référence `via` valide pour `power_feed`/`utility_feed`).
+  - Ajout des boîtes 2D `{eid} bbox` dans les diagnostics `exclusion_zone violation` et nouveau test `test_hooks_enforce_dcd_networks_schema` dans [`tests/test_ifc_synthetic.py`](../tests/test_ifc_synthetic.py).
+- **Couverture des 4 spécialités PLE (`gemma4:26b`, 0 \$ quota IA)** :
+  - **Électrique** (`mv-conveyance-study`) : validée (`0.001617 → 0.003382`, `+109 %`, `40/40` lignes, `5/5` formules).
+  - **Mécanique** (`data-hall-mep-routing`) : validée (`valid: 1.0`, `violation_rate: 0.0`, `clash_count: 1`, `gate_2_connectivity: true`).
+  - **Génie Civil** (`data-center-site-model`) : validée (`1_schema: PASS`, `2_geometry: PASS`, `combined_score = 0.235`, `8/17` contraintes).
+  - **Structure** (`wind-diaphragm-shear`, `grading: checks`) : planifiée à la reprise après le run de contrôle `e434da8` sur `data-center-site-model`.
