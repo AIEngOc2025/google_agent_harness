@@ -313,6 +313,93 @@ class DeliverablePackager:
         return None
 
     @staticmethod
+    def _check_ifc_reference_contract(
+        ifc_path: Path, reference_ifc: Path
+    ) -> List[str]:
+        """
+        @definition : Vérifie la parité géométrique (Body tessellable IfcBuilding) et des Psets IfcSite face à un IFC de référence.
+        @args/params : ifc_path (Path) - IFC livré ; reference_ifc (Path) - IFC de référence (ex. docs/example.ifc).
+        @return : List[str] - anomalies de contrat détectées (vide si conforme).
+        """
+        issues: List[str] = []
+        try:
+            import ifcopenshell
+
+            ref_model = ifcopenshell.open(str(reference_ifc))
+            model = ifcopenshell.open(str(ifc_path))
+
+            # A. Parité Body tessellable sur chaque IfcBuilding si la référence en porte
+            ref_bldgs_have_rep = any(
+                getattr(b, "Representation", None) is not None
+                for b in ref_model.by_type("IfcBuilding")
+            )
+            if ref_bldgs_have_rep:
+                ifc_geom = None
+                try:
+                    import ifcopenshell.geom as _ifc_geom
+
+                    ifc_geom = _ifc_geom
+                except ImportError:
+                    ifc_geom = None
+
+                missing_body: List[str] = []
+                geom_settings = ifc_geom.settings() if ifc_geom is not None else None
+                for bldg in model.by_type("IfcBuilding"):
+                    bname = str(
+                        getattr(bldg, "Name", None) or f"IfcBuilding#{bldg.id()}"
+                    )
+                    if getattr(bldg, "Representation", None) is None:
+                        missing_body.append(bname)
+                        continue
+                    if ifc_geom is not None and geom_settings is not None:
+                        try:
+                            shape = ifc_geom.create_shape(geom_settings, bldg)
+                            verts = getattr(
+                                getattr(shape, "geometry", None), "verts", ()
+                            )
+                            if not verts:
+                                missing_body.append(bname)
+                        except Exception:
+                            missing_body.append(bname)
+                if missing_body:
+                    issues.append(
+                        f"{ifc_path.name}: IfcBuilding missing tessellatable Body geometry "
+                        f"({', '.join(missing_body[:6])}); attach "
+                        "geometry.add_slab_representation + geometry.assign_representation + "
+                        "geometry.edit_object_placement directly on each IfcBuilding "
+                        "(not only on IfcBuildingStorey)"
+                    )
+
+            # B. Parité des Psets attachés aux IfcSite de référence (ex. DCD_Networks)
+            def _site_pset_names(m: Any) -> Set[str]:
+                names: Set[str] = set()
+                for site in m.by_type("IfcSite"):
+                    for rel in getattr(site, "IsDefinedBy", ()) or ():
+                        pdef = getattr(rel, "RelatingPropertyDefinition", None)
+                        if (
+                            pdef is not None
+                            and hasattr(pdef, "is_a")
+                            and pdef.is_a("IfcPropertySet")
+                        ):
+                            pname = getattr(pdef, "Name", None)
+                            if pname:
+                                names.add(str(pname))
+                return names
+
+            ref_site_psets = _site_pset_names(ref_model)
+            if ref_site_psets:
+                actual_site_psets = _site_pset_names(model)
+                missing_psets = sorted(ref_site_psets - actual_site_psets)
+                if missing_psets:
+                    issues.append(
+                        f"{ifc_path.name}: IfcSite missing required Pset(s) from "
+                        f"{reference_ifc.name}: {', '.join(missing_psets)}"
+                    )
+        except Exception:
+            return issues
+        return issues
+
+    @staticmethod
     def _classify_mep_service(entity: Any) -> Optional[str]:
         """
         @definition : Classe une entité MEP IFC4 dans l'un des 3 services (cable_tray, busway, chw_pipe).
@@ -1361,6 +1448,9 @@ class DeliverablePackager:
                     unit_err = self._check_ifc_unit_parity(ifc_file, ref_example_ifc)
                     if unit_err:
                         ifc_errors.append(unit_err)
+                    ifc_errors.extend(
+                        self._check_ifc_reference_contract(ifc_file, ref_example_ifc)
+                    )
                 if self._initial_solution_sha256 is not None:
                     mep_err = self._check_ifc_mep_segments(ifc_file)
                     if mep_err:
@@ -1517,6 +1607,16 @@ def build_default_hooks(
                 "`ifcopenshell.api.run('aggregate.assign_object', ...)` pour la hiérarchie "
                 "`IfcProject -> IfcSite -> IfcBuilding -> IfcBuildingStorey`, "
                 "et `ifcopenshell.api.run('geometry.edit_object_placement', model, product=elem, matrix=...)`."
+            )
+        if (
+            "missing tessellatable Body geometry" in joined
+            or "missing required Pset" in joined
+        ):
+            hint += (
+                " Indice contrat IFC : inspecte docs/ifc_contract.md et docs/example.ifc ; "
+                "assigne la géométrie Body directement sur chaque IfcBuilding via "
+                "geometry.assign_representation(model, product=bldg, representation=rep) "
+                "et les Psets de site sur IfcSite."
             )
         return (
             "[HOOK_AUDIT] ⚠️ Problèmes détectés sur les livrables générés : "
