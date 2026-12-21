@@ -836,19 +836,26 @@ class DeliverablePackager:
                         "or align footprint/GfaM2 per docs/ifc_contract.md)"
                     )
 
-            # D2. Vérification IfcBuildingStorey.Elevation dans [zmin, zmax) du solide IfcBuilding
+            # D2. Vérification IfcBuildingStorey.Elevation dans [zmin, zmax) et sans doublons
             for bldg in model.by_type("IfcBuilding"):
-                storey_elevs_raw: List[float] = []
+                storeys: List[Any] = []
                 for rel_agg in getattr(bldg, "IsDecomposedBy", ()) or ():
                     for obj in getattr(rel_agg, "RelatedObjects", ()) or ():
                         if hasattr(obj, "is_a") and obj.is_a("IfcBuildingStorey"):
-                            raw_elev = getattr(obj, "Elevation", None)
-                            if (
-                                isinstance(raw_elev, (int, float))
-                                and not isinstance(raw_elev, bool)
-                            ):
-                                storey_elevs_raw.append(float(raw_elev))
-                if not storey_elevs_raw:
+                            storeys.append(obj)
+                if not storeys:
+                    continue
+                storey_elevs_raw: List[float] = []
+                for obj in storeys:
+                    raw_elev = getattr(obj, "Elevation", None)
+                    if (
+                        isinstance(raw_elev, (int, float))
+                        and not isinstance(raw_elev, bool)
+                    ):
+                        storey_elevs_raw.append(float(raw_elev))
+                missing_elev_count = len(storeys) - len(storey_elevs_raw)
+                # Conserve la tolérance sur les bâtiments mono-niveau sans Elevation (ex. RET/BRM)
+                if not storey_elevs_raw and len(storeys) < 2:
                     continue
                 bldg_aabb_mm = DeliverablePackager._extract_entity_aabb_mm(
                     bldg, unit_to_mm=unit_to_m * 1000.0
@@ -874,18 +881,21 @@ class DeliverablePackager:
                         f"(invalid Elevation={bad_elevs}; set each "
                         "IfcBuildingStorey.Elevation strictly inside [zmin, zmax))"
                     )
-                # Rejet des élévations dupliquées ou quasi identiques (< 50 mm)
-                sorted_elevs = sorted(elevs_m)
-                if len(sorted_elevs) >= 2 and any(
-                    (sorted_elevs[i + 1] - sorted_elevs[i]) < 0.05
-                    for i in range(len(sorted_elevs) - 1)
-                ):
-                    issues.append(
-                        f"{ifc_path.name}: IfcBuilding '{bname}' storey_elevs has "
-                        f"duplicate storey elevations ({[round(e, 3) for e in sorted_elevs]} m); "
-                        f"assign strictly distinct Elevation values evenly spaced inside "
-                        f"[{zmin_m:.2f}, {zmax_m:.2f}) m, e.g. zmin + k * (zmax - zmin) / n_storeys"
-                    )
+                # Rejet des élévations absentes (résolues en 0.0) ou dupliquées (< 50 mm) sur multi-niveaux
+                if len(storeys) >= 2:
+                    effective_elevs = sorted(elevs_m + [0.0] * missing_elev_count)
+                    if missing_elev_count > 0 or any(
+                        (effective_elevs[i + 1] - effective_elevs[i]) < 0.05
+                        for i in range(len(effective_elevs) - 1)
+                    ):
+                        issues.append(
+                            f"{ifc_path.name}: IfcBuilding '{bname}' storey_elevs has "
+                            f"duplicate storey elevations ({missing_elev_count} unset Elevation, "
+                            f"effective={[round(e, 3) for e in effective_elevs]} m); "
+                            f"explicitly set storey.Elevation on every IfcBuildingStorey to "
+                            f"strictly distinct values inside [{zmin_m:.2f}, {zmax_m:.2f}) m, "
+                            "e.g. zmin + k * (zmax - zmin) / n_storeys"
+                        )
 
             # E. Vérification 2D no_overlap entre emprises IfcBuilding
             bldg_polys: List[Tuple[str, Any]] = []

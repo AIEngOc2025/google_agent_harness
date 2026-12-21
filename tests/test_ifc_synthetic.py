@@ -1,7 +1,7 @@
 """Optional IFC geometry check on a fully synthetic solid."""
 
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 import pytest
 
@@ -1310,6 +1310,9 @@ def test_hooks_enforce_building_gfa_consistency(tmp_path: Path) -> None:
             )
             for idx in range(n_storeys)
         ]
+        # Élévations distinctes réparties dans [0.0, 6.0) pour satisfaire Check D2
+        for idx, st in enumerate(storeys):
+            st.Elevation = idx * (6.0 / max(1, n_storeys))
         ifcopenshell.api.run(
             "aggregate.assign_object", model, products=storeys, relating_object=bldg
         )
@@ -1523,10 +1526,10 @@ def test_hooks_enforce_storey_elevations_inside_building_solid(tmp_path: Path) -
         build_default_hooks,
     )
 
-    def _write_storey_ifc(target: Path, elevs: List[float]) -> None:
+    def _write_storey_ifc(target: Path, elevs: List[Optional[float]]) -> None:
         """
         @definition : Génère un IFC4 en mètres avec un bâtiment DH_P2 [0, 10] m et ses niveaux.
-        @args/params : target (Path) - fichier IFC cible ; elevs (List[float]) - élévations des niveaux.
+        @args/params : target (Path) - fichier IFC cible ; elevs (List[Optional[float]]) - élévations des niveaux.
         @return : None
         """
         model = ifcopenshell.file(schema="IFC4")
@@ -1589,7 +1592,8 @@ def test_hooks_enforce_storey_elevations_inside_building_solid(tmp_path: Path) -
                 ifc_class="IfcBuildingStorey",
                 name=f"L{idx + 1}",
             )
-            storey.Elevation = float(elev)
+            if elev is not None:
+                storey.Elevation = float(elev)
             ifcopenshell.api.run(
                 "aggregate.assign_object",
                 model,
@@ -1628,6 +1632,17 @@ def test_hooks_enforce_storey_elevations_inside_building_solid(tmp_path: Path) -
     assert post_note is not None and "[HOOK_AUDIT]" in post_note
     assert "storey_elevs" in post_note
     assert "duplicate storey elevations" in post_note
+    assert "DH_P2" in post_note
+    blockers = hooks.run_pre_finish()
+    assert len(blockers) == 1 and blockers[0]["action"] == "deliverable_gate"
+
+    # Cas 1c : élévations non renseignées [None, None] sur 2 niveaux => rejeté
+    _write_storey_ifc(model_ifc, elevs=[None, None])
+    post_note = hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path)
+    assert post_note is not None and "[HOOK_AUDIT]" in post_note
+    assert "storey_elevs" in post_note
+    assert "duplicate storey elevations" in post_note
+    assert "unset Elevation" in post_note
     assert "DH_P2" in post_note
     blockers = hooks.run_pre_finish()
     assert len(blockers) == 1 and blockers[0]["action"] == "deliverable_gate"
