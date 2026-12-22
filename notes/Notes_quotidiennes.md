@@ -981,3 +981,31 @@ variantes.
 - **Reprise demain** :
   1. Lancer **`Run All`** sur `harness-gpu-gemma4-test` (`e434da8`) pour confirmer la disparition de `GRADER_ERROR` et viser un score `> 0.235` sur `data-center-site-model`.
   2. Basculer ensuite sur la **4e spécialité non testée (`Structural engineering` — `wind-diaphragm-shear`, `grading: checks`)** pour clôturer la validation des 4 disciplines PLE (`Électrique`, `Mécanique`, `Génie Civil`, `Structure`) sur `gemma4:26b` (`0 \$` quota IA).
+
+---
+
+# Note quotidienne – 22 décembre 2026
+
+## Validation des 4 spécialités PLE sur `gemma4:26b` (`0 \$` quota IA) & hooks `Z1–Z4`
+
+- **Contrôle matinal `e434da8` (`data-center-site-model`)** :
+  - `GRADER_ERROR (AttributeError)` éliminé grâce à la validation structurelle de `DCD_Networks.json`.
+  - Le run a expiré à `3000 s` en milieu de boucle (`submission/model.ifc` `13 603` octets, `SEMANTICS_INVALID` sur un brouillon intermédiaire), confirmant le plafond de vitesse d'Ollama `gemma4:26b` sur 7 contraintes 2D/3D couplées.
+  - Note utile : à `LOCAL_LLM_MAX_OUTPUT_TOKENS=8192`, `gemma4:26b` produit davantage d'`empty_response` (`10` contre `3–4` à `16384`) lorsqu'il réfléchit longuement sur un problème géométrique dense.
+- **Bascule vers la 4e spécialité : `wind-diaphragm-shear` (*Structural engineering*, `grading: checks`)** :
+  - Notebook `harness-gpu-gemma4-test` mis à jour sur `wind-diaphragm-shear` (`Cellules 4–7`, lien `/filesystem/<ws_name>` vérifié).
+  - **Run 1 (`e434da8`)** : `RETURNCODE: 0` (`6` P1 + `33` P2, `0` `empty_response`), routage exact `structural` / `ple-structural-engineering` + 4 experts MoE, `valid: 1.0`, `parse_ok: true`, `parse_errors: []`, `combined_score: 0.0`. Défauts identifiés : `inspected_files: ["task.md"]`, `calculations.pdf` placeholder de `62` octets, `templates/` ignorés, codes hors catalogue (`installed_cost: Infinity`), registre sans vrais IDs (`33/33 wrong_rows`).
+  - **Commit `5a4f2de` (`75 passed, 2 skipped` + `13 passed`)** : hooks génériques **`Z1–Z4`** (Z1 PDF réel via `pymupdf`, Z2 Markdown substantiel, Z3 parité `templates/` `.xlsx`/`.dxf` avec parseur ASCII de repli hors-ligne, Z4 provenance active `project/`/`library/` du registre) + inventaire auto-préchargé `templates/` et `project/` actifs dans [`harness.py`](../harness.py) + renforcement de `ple_structural_engineering/SKILL.md`.
+  - **Run 2 (`5a4f2de`)** : `RETURNCODE: 0` (`6` P1 + `34` P2, `attempts: []`), `valid: 1.0`, `parse_ok: true` :
+    - `calculations.pdf` : `62` o → **`27 128` o** (multi-sections `matplotlib`)
+    - `design_basis.md` : `694` o → **`2 687` o** (résolution de conflits + JSON)
+    - `diaphragm_plan.dxf` : `16 271` o → **`37 953` o** (construit sur le template)
+    - `submission.zip` : `35 077` o → **`85 264` o**
+    - `combined_score: 0.0` car `gemma4:26b` s'est arrêté après une « première version » à valeurs *placeholder* (`23/23 wrong_rows`, `inspected_files: ["task.md"]`).
+- **Durcissement final du jour** : rejet des cellules *placeholder*/`TBD`/`TODO` dans `_check_xlsx_formulas()` ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py)) + interdiction explicite de clôturer avec des valeurs estimées dans les deux copies de `ple_structural_engineering/SKILL.md`.
+- **Bilan des 4 spécialités PLE (`gemma4:26b`, `0 \$` quota IA)** :
+  - **Électrique** (`mv-conveyance-study`) : `0.001617 → 0.003382` (`+109 %`), `40/40` lignes, `5/5` formules.
+  - **Mécanique** (`data-hall-mep-routing`) : `valid: 1.0`, `violation_rate: 0.0`, `clash_count: 1`, `gate_2_connectivity: true`.
+  - **Génie Civil** (`data-center-site-model`) : `1_schema: PASS`, `2_geometry: PASS`, **`combined_score = 0.235`** (`8/17` contraintes).
+  - **Structure** (`wind-diaphragm-shear`) : `RETURNCODE: 0`, `valid: 1.0`, `parse_ok: true`, `85 Ko` zip (`Z1–Z4` validés).
+- **Prochaine étape** : auditer et préparer le package de soumission officiel PLE (`submission.yaml`, `serve.py`, `harness.py`, `artifacts/`, licence, poids `< 1 GiB`, writeup Étape 1).

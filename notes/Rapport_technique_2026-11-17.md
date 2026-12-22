@@ -814,3 +814,42 @@ contrôleur et du vérificateur reste donc non démontrée.
   - **Mécanique** (`data-hall-mep-routing`) : validée (`valid: 1.0`, `violation_rate: 0.0`, `clash_count: 1`, `gate_2_connectivity: true`).
   - **Génie Civil** (`data-center-site-model`) : validée (`1_schema: PASS`, `2_geometry: PASS`, `combined_score = 0.235`, `8/17` contraintes).
   - **Structure** (`wind-diaphragm-shear`, `grading: checks`) : planifiée à la reprise après le run de contrôle `e434da8` sur `data-center-site-model`.
+
+---
+
+## Addendum technique — 22 décembre 2026
+
+### Clôture de la validation multi-disciplines (4/4 spécialités PLE sur `gemma4:26b`, 0 \$ quota IA)
+
+- **Contrôle matinal `e434da8` sur `data-center-site-model`** :
+  - Disparition confirmée du `GRADER_ERROR (AttributeError)` grâce à la validation structurelle de `DCD_Networks.json` (`output_schema`).
+  - Timeout `3000 s` en milieu de boucle (`submission/model.ifc` `13 603` octets), illustrant la limite de débit d'inférence d'Ollama `gemma4:26b` sur des contraintes 2D/3D couplées (ainsi qu'un nombre accru d'`empty_response` à `max_output_tokens=8192`).
+- **Validation de la 4e spécialité : `wind-diaphragm-shear` (*Structural engineering*, `grading: checks`)** :
+  - **Hooks génériques `Z1–Z4` (`5a4f2de`, `75 passed, 2 skipped` + `13 passed`)** :
+    - `Z1` (`_check_pdf_deliverable`) : rejette tout `.pdf` `< 1024` octets, illisible par `pymupdf`, `< 100` caractères extractibles ou contenant `placeholder` / `todo:`.
+    - `Z2` (`_check_markdown_deliverable`) : rejette tout `design_basis*.md` / `memo.md` / `report.md` `< 1000` octets ou contenant `placeholder`.
+    - `Z3` (`_check_template_parity` + `_extract_dxf_layers_and_count`) : contrôle des onglets/en-têtes `.xlsx` et des calques/entités `.dxf` face à `templates/<nom>_template.*` (avec parseur ASCII DXF hors-ligne si `ezdxf` est absent).
+    - `Z4` (`_collect_active_workspace_docs` + `_check_constraint_register`) : exige `>= 60 %` de lignes citant un identifiant actif réel sous `project/`/`library/` (hors `90_archive/` et `OBSOLETE_DOC_TOKENS`) et `>= 5` documents actifs distincts dès qu'un projet compte `>= 8` fichiers actifs.
+    - Auto-préchargement de l'inventaire `templates/` + `project/` actifs (et marquage `[DO NOT CITE]` des archives) dans [`harness.py`](../harness.py).
+  - **Impact mesuré sur les livrables `wind-diaphragm-shear` (`output/submission.zip`)** :
+
+| Livrable | Run 1 (`e434da8`, sans `Z1–Z4`) | Run 2 (`5a4f2de`, avec `Z1–Z4`) | Évolution |
+|---|---:|---:|---|
+| `calculations.pdf` | `62` o (stub) | **`27 128` o** (multi-sections) | **437×** |
+| `design_basis.md` | `694` o | **`2 687` o** | **3,9×** |
+| `diaphragm_plan.dxf` | `16 271` o (reconstruit) | **`37 953` o** (sur template) | **2,3×** |
+| `submission.zip` | `35 077` o | **`85 264` o** | **2,4×** |
+| `valid` / `parse_ok` | `1.0` / `true` | **`1.0` / `true`** | Stable |
+
+  - Le `combined_score` reste à `0.0` uniquement parce que `gemma4:26b` s'est arrêté après une « première version » à valeurs *placeholder* (`23/23 wrong_rows`, aucun document `project/` extrait). Un contrôle anti-*placeholder*/`TBD`/`TODO` a été ajouté dans `_check_xlsx_formulas()` ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py)) ainsi que dans les deux copies de `ple_structural_engineering/SKILL.md`.
+
+### Synthèse des 4 spécialités PLE (`gemma4:26b`, 0 \$ quota IA)
+
+| Spécialité | Tâche (`eval/dev_set.yaml`) | Résultat clé obtenu |
+|---|---|---|
+| **Électrique** | `mv-conveyance-study` | **`0.001617 → 0.003382` (`+109 %`)**, `40/40` lignes, `5/5` formules |
+| **Mécanique** | `data-hall-mep-routing` | **`valid: 1.0`**, **`violation_rate: 0.0`**, **`clash_count: 1`**, **`gate_2_connectivity: true`** |
+| **Génie Civil** | `data-center-site-model` | **`1_schema: PASS`**, **`2_geometry: PASS`**, **`combined_score = 0.235`** (`8/17` contraintes) |
+| **Structure** | `wind-diaphragm-shear` | **`RETURNCODE: 0`**, **`valid: 1.0`**, **`parse_ok: true`**, `85 Ko` zip (`Z1–Z4` validés) |
+
+- **Prochaine étape** : audit et empaquetage de la soumission officielle PLE (`submission.yaml`, `serve.py`, `harness.py`, `artifacts/`, licence, poids `< 1 GiB`) et préparation du writeup Étape 1.

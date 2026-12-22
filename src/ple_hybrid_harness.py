@@ -2112,6 +2112,7 @@ class DeliverablePackager:
         try:
             for sheet_name in wb.sheetnames:
                 ws = wb[sheet_name]
+                sheet_placeholder_reported = False
                 for row in ws.iter_rows(values_only=True):
                     for cell in row:
                         if isinstance(cell, str):
@@ -2124,6 +2125,18 @@ class DeliverablePackager:
                                     f"{xlsx_path.name}[{sheet_name}]: excel error {cell!r}"
                                 )
                                 break
+                            # Rejet des cellules placeholder/TBD sans interrompre le comptage des formules
+                            if not sheet_placeholder_reported and (
+                                upper_val in {"TBD", "TODO", "PLACEHOLDER"}
+                                or "PLACEHOLDER" in upper_val
+                                or upper_val.startswith("TODO:")
+                                or upper_val.startswith("TBD:")
+                            ):
+                                errors.append(
+                                    f"{xlsx_path.name}[{sheet_name}]: placeholder/TBD cell value "
+                                    f"{cell!r} (replace with real calculated values)"
+                                )
+                                sheet_placeholder_reported = True
                         elif isinstance(cell, float) and (
                             math.isnan(cell) or math.isinf(cell)
                         ):
@@ -3076,6 +3089,7 @@ def build_default_hooks(
             or "provenance coverage" in joined
             or "placeholder or empty PDF" in joined
             or "placeholder markdown" in joined
+            or "placeholder/TBD cell value" in joined
         ):
             hint += (
                 " Indice livrables submission.zip : (1) copie les fichiers de templates/ "

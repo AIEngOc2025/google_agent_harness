@@ -2229,6 +2229,7 @@ def test_zip_audit_enforces_pdf_md_template_parity_and_provenance(
     ws_bad.title = "DeckZones"
     ws_bad.append(["ZoneId", "DeckCode", "DemandPlf"])
     ws_bad.append(["Z1", "B36", "=1+1"])
+    ws_bad.append(["Z2", "Placeholder", "TBD"])
     wb_bad.save(bad_xlsx)
     bad_dxf = stage / "diaphragm_plan.dxf"
     _write_ascii_dxf(bad_dxf, ["DIAPHRAGM_ZONE"], n_lines=2)
@@ -2250,6 +2251,7 @@ def test_zip_audit_enforces_pdf_md_template_parity_and_provenance(
     errs = bad["zip_errors"]
     assert any("placeholder or empty PDF" in e for e in errs)
     assert any("placeholder markdown deliverable" in e for e in errs)
+    assert any("placeholder/TBD cell value" in e for e in errs)
     assert any("lateral_schedule.xlsx: template_parity violation" in e for e in errs)
     assert any("diaphragm_plan.dxf: template_parity violation" in e for e in errs)
     assert any("provenance violation" in e for e in errs)
