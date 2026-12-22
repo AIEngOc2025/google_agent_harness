@@ -374,6 +374,58 @@ def _load_ifc_contract_snippet(
         return None
 
 
+def _build_templates_and_active_docs_block(
+    work_dir: Path, rel_paths: List[str], max_readme_chars: int = 2000
+) -> str:
+    """
+    @definition : Construit un bloc compact listant les templates/, documents actifs project/ et distracteurs archivés.
+    @args/params : work_dir (Path), rel_paths (List[str]), max_readme_chars (int).
+    @return : str - bloc texte injecté en Phase 1 et Phase 2 (vide si aucun template/projet).
+    """
+    templates = [p for p in sorted(rel_paths) if p.startswith("templates/")]
+    project_files = [p for p in sorted(rel_paths) if p.startswith("project/")]
+    if not templates and not project_files:
+        return ""
+
+    obsolete_tokens = ("SUPERSEDED", "CANCELLED", "OBSOLETE", "VOID", "ARCHIVED")
+    active_docs: List[str] = []
+    archived_docs: List[str] = []
+    for p in project_files:
+        if "90_archive" in p.lower() or any(t in p.upper() for t in obsolete_tokens):
+            archived_docs.append(p)
+        else:
+            active_docs.append(p)
+
+    lines: List[str] = ["\n\n[INVENTAIRE TEMPLATES & DOCUMENTS PROJET]"]
+    if templates:
+        lines.append(
+            "Templates obligatoires à copier comme base (NE PAS recréer à partir de zéro) :"
+        )
+        for tpl in templates[:20]:
+            lines.append(f"- {tpl}")
+        readme_path = work_dir / "templates" / "README.txt"
+        if readme_path.is_file():
+            try:
+                readme_txt = readme_path.read_text(encoding="utf-8", errors="replace").strip()
+                if readme_txt:
+                    lines.append(
+                        f"templates/README.txt :\n{readme_txt[:max_readme_chars]}"
+                    )
+            except OSError:
+                pass
+    if active_docs:
+        lines.append(
+            "Documents ACTIFS à lire et citer par leur vrai ID dans constraint_register :"
+        )
+        for doc in active_docs[:40]:
+            lines.append(f"- {doc}")
+    if archived_docs:
+        lines.append("Archives / distracteurs (NE JAMAIS CITER) :")
+        for doc in archived_docs[:20]:
+            lines.append(f"- {doc} [DO NOT CITE]")
+    return "\n".join(lines)
+
+
 def _build_multimodal_user_message(images: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     @definition : construit un message utilisateur OpenAI contenant texte + blocs image_url base64
@@ -1085,6 +1137,13 @@ async def run_bi_model_agent(
         memory.record_file(rel_contract)
         memory.save()
         contract_block = f"\n\n[CONTRAT IFC PRÉCHARGÉ : {rel_contract}]\n{contract_text}"
+    templates_docs_block = (
+        _build_templates_and_active_docs_block(work_dir, rel_paths)
+        if local_exists
+        else ""
+    )
+    if templates_docs_block:
+        contract_block = f"{contract_block}{templates_docs_block}"
     p1_instruction = f"{instruction}{contract_block}"
 
     # Phase 1 : lecture initiale et extraction structurée par le modèle rapide

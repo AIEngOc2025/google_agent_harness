@@ -2137,3 +2137,176 @@ def test_hooks_enforce_dcd_networks_schema(tmp_path: Path) -> None:
     )
     assert hooks.run_post_tool("execute_python_code", "{}", "ok", tmp_path) is None
     assert hooks.run_pre_finish() == []
+
+
+def test_zip_audit_enforces_pdf_md_template_parity_and_provenance(
+    tmp_path: Path,
+) -> None:
+    """
+    @definition : Vérifie les hooks Z1 (PDF), Z2 (Markdown), Z3 (parité templates xlsx/dxf) et Z4 (provenance registre).
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    import zipfile
+    from src.ple_hybrid_harness import DeliverablePackager
+
+    openpyxl = pytest.importorskip("openpyxl")
+    pymupdf = pytest.importorskip("pymupdf")
+
+    def _write_ascii_dxf(target: Path, layers: List[str], n_lines: int) -> None:
+        """
+        @definition : Écrit un fichier DXF ASCII minimal avec les calques et lignes demandés.
+        @args/params : target (Path), layers (List[str]), n_lines (int).
+        @return : None.
+        """
+        parts = ["0", "SECTION", "2", "TABLES", "0", "TABLE", "2", "LAYER"]
+        for ly in layers:
+            parts.extend(["0", "LAYER", "2", ly, "70", "0", "62", "7"])
+        parts.extend(["0", "ENDTAB", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"])
+        for i in range(n_lines):
+            ly = layers[i % len(layers)] if layers else "0"
+            parts.extend(
+                ["0", "LINE", "8", ly, "10", str(i), "20", "0", "11", str(i + 1), "21", "1"]
+            )
+        parts.extend(["0", "ENDSEC", "0", "EOF"])
+        target.write_text("\n".join(parts) + "\n", encoding="utf-8")
+
+    # Préparation des templates et des 8 documents actifs sous project/ + 1 archive
+    tpl_dir = tmp_path / "templates"
+    tpl_dir.mkdir(parents=True)
+    tpl_xlsx = tpl_dir / "lateral_schedule_template.xlsx"
+    wb_t = openpyxl.Workbook()
+    ws_d = wb_t.active
+    ws_d.title = "DeckZones"
+    ws_d.append(["ZoneId", "DeckCode", "DemandPlf"])
+    ws_s = wb_t.create_sheet("ShearWalls")
+    ws_s.append(["WallId", "ReactionKip"])
+    wb_t.save(tpl_xlsx)
+
+    tpl_dxf = tpl_dir / "diaphragm_plan_template.dxf"
+    _write_ascii_dxf(tpl_dxf, ["DIAPHRAGM_ZONE", "CHORD"], n_lines=6)
+
+    active_names = [
+        ("00_admin", "NDDC-AHJ-014_AHJ_Letter.pdf"),
+        ("00_admin", "OBD-NDDC-A2_BOD.docx"),
+        ("10_drawings", "A-101_Roof_Plan_RevC.dxf"),
+        ("10_drawings", "S-201_Roof_Framing_RevC.dxf"),
+        ("20_survey", "ALTA-2025-77_Survey.pdf"),
+        ("30_structural", "EOR-NDDC-A2-S01_Criteria.pdf"),
+        ("40_wind", "WT-2026-07_Wind_Study.pdf"),
+        ("70_procurement", "CDS-B36_Diaphragm_Manual.xlsx"),
+    ]
+    initial_files = {
+        "templates/lateral_schedule_template.xlsx",
+        "templates/diaphragm_plan_template.dxf",
+        "project/90_archive/Old_Rev0_SUPERSEDED.pdf",
+    }
+    for sub, fname in active_names:
+        folder = tmp_path / "project" / sub
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / fname).write_text("active", encoding="utf-8")
+        initial_files.add(f"project/{sub}/{fname}")
+    arch = tmp_path / "project" / "90_archive"
+    arch.mkdir(parents=True, exist_ok=True)
+    (arch / "Old_Rev0_SUPERSEDED.pdf").write_text("obsolete", encoding="utf-8")
+    # Ajout de fichiers fictifs pour activer le seuil min_rows=20
+    initial_files.update({f"extra_{i}.pdf" for i in range(12)})
+
+    out_dir = tmp_path / "output"
+    out_dir.mkdir(parents=True)
+    zip_path = out_dir / "submission.zip"
+    stage = tmp_path / "_stage"
+    stage.mkdir()
+
+    # Cas 1 : PDF placeholder (62 o), MD court, xlsx sans ShearWalls, dxf sans CHORD, registre halluciné
+    bad_pdf = stage / "calculations.pdf"
+    bad_pdf.write_bytes(b"%PDF-1.4\n" + b"x" * 53)
+    bad_md = stage / "design_basis.md"
+    bad_md.write_text("# Design Basis\nShort placeholder.\n", encoding="utf-8")
+    bad_xlsx = stage / "lateral_schedule.xlsx"
+    wb_bad = openpyxl.Workbook()
+    ws_bad = wb_bad.active
+    ws_bad.title = "DeckZones"
+    ws_bad.append(["ZoneId", "DeckCode", "DemandPlf"])
+    ws_bad.append(["Z1", "B36", "=1+1"])
+    wb_bad.save(bad_xlsx)
+    bad_dxf = stage / "diaphragm_plan.dxf"
+    _write_ascii_dxf(bad_dxf, ["DIAPHRAGM_ZONE"], n_lines=2)
+    bad_reg = stage / "constraint_register.xlsx"
+    wb_reg = openpyxl.Workbook()
+    ws_reg = wb_reg.active
+    ws_reg.append(["id", "source_doc", "clause", "value"])
+    for i in range(1, 23):
+        ws_reg.append([f"R{i:02d}", "Generic Criteria", f"{i}.1", "100"])
+    wb_reg.save(bad_reg)
+
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        for f in (bad_pdf, bad_md, bad_xlsx, bad_dxf, bad_reg):
+            zf.write(f, arcname=f.name)
+
+    packager = DeliverablePackager(tmp_path, initial_files=initial_files)
+    bad = packager.validate_deliverables()
+    assert bad["all_valid"] is False
+    errs = bad["zip_errors"]
+    assert any("placeholder or empty PDF" in e for e in errs)
+    assert any("placeholder markdown deliverable" in e for e in errs)
+    assert any("lateral_schedule.xlsx: template_parity violation" in e for e in errs)
+    assert any("diaphragm_plan.dxf: template_parity violation" in e for e in errs)
+    assert any("provenance violation" in e for e in errs)
+    assert any("provenance coverage too narrow" in e for e in errs)
+
+    # Cas 2 : livrables complets conformes aux templates et à >= 5 documents actifs
+    good_pdf = stage / "calculations.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    body = "\n".join(
+        [
+            f"Calculation Line {i}: ASCE 7-22 roof diaphragm shear q_h = 34.5 psf, "
+            "equilibrium verified within 0.1 percent, chord tension T = 18.2 kip."
+            for i in range(1, 45)
+        ]
+    )
+    page.insert_text((50, 50), body, fontsize=9)
+    doc.save(str(good_pdf))
+    doc.close()
+
+    good_md = stage / "design_basis.md"
+    good_md.write_text(
+        "# Design Basis — Building A2 Lateral Package\n\n"
+        + ("Structural wind diaphragm shear calculations and governing clauses. " * 25)
+        + "\n```json\n{\"qh_psf\": 34.5}\n```\n",
+        encoding="utf-8",
+    )
+    good_xlsx = stage / "lateral_schedule.xlsx"
+    wb_good = openpyxl.load_workbook(str(tpl_xlsx))
+    wb_good["DeckZones"].append(["Z1", "B36-20", "=100*1.5"])
+    wb_good["ShearWalls"].append(["SW1", "=150"])
+    wb_good.save(good_xlsx)
+    good_dxf = stage / "diaphragm_plan.dxf"
+    _write_ascii_dxf(good_dxf, ["DIAPHRAGM_ZONE", "CHORD"], n_lines=8)
+
+    cited_ids = [
+        "NDDC-AHJ-014",
+        "OBD-NDDC-A2",
+        "A-101",
+        "S-201",
+        "ALTA-2025-77",
+        "EOR-NDDC-A2-S01",
+        "WT-2026-07",
+        "CDS-B36",
+    ]
+    good_reg = stage / "constraint_register.xlsx"
+    wb_rg = openpyxl.Workbook()
+    ws_rg = wb_rg.active
+    ws_rg.append(["id", "source_doc", "clause", "value"])
+    for i in range(1, 23):
+        ws_rg.append([f"R{i:02d}", cited_ids[(i - 1) % len(cited_ids)], f"{i}.1", "115"])
+    wb_rg.save(good_reg)
+
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        for f in (good_pdf, good_md, good_xlsx, good_dxf, good_reg):
+            zf.write(f, arcname=f.name)
+
+    good = packager.validate_deliverables()
+    assert good["all_valid"] is True, good["zip_errors"]
+    assert good["zip_errors"] == []

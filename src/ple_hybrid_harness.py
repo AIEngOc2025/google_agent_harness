@@ -2210,13 +2210,303 @@ class DeliverablePackager:
                     return val
         return None
 
+    @staticmethod
+    def _check_pdf_deliverable(pdf_path: Path) -> List[str]:
+        """
+        @definition : Vérifie qu'un livrable PDF est réel (non-placeholder) et contient du texte extractible.
+        @args/params : pdf_path (Path) - chemin vers le fichier PDF à auditer.
+        @return : List[str] - anomalies détectées (vide si conforme).
+        """
+        if not pdf_path.is_file():
+            return [f"{pdf_path.name}: missing PDF deliverable"]
+        size = pdf_path.stat().st_size
+        if size < 1024:
+            return [
+                f"{pdf_path.name}: placeholder or empty PDF ({size} bytes < 1024 bytes; "
+                "generate a real multi-section calculations PDF with pymupdf/reportlab/matplotlib)"
+            ]
+        try:
+            import pymupdf
+        except ImportError:
+            return []
+        try:
+            with pymupdf.open(str(pdf_path)) as doc:
+                if len(doc) < 1:
+                    return [f"{pdf_path.name}: PDF has 0 pages"]
+                text = "\n".join(page.get_text("text") or "" for page in doc).strip()
+        except Exception as exc:
+            return [f"{pdf_path.name}: unreadable PDF ({exc})"]
+        compact_len = len("".join(text.split()))
+        low_text = text.lower()
+        if compact_len < 100 or "placeholder" in low_text or "todo:" in low_text:
+            return [
+                f"{pdf_path.name}: PDF has insufficient extractable calculation text "
+                f"({compact_len} chars < 100) or placeholder content"
+            ]
+        return []
+
+    @staticmethod
+    def _check_markdown_deliverable(md_path: Path) -> List[str]:
+        """
+        @definition : Vérifie qu'un livrable Markdown structurant (ex. design_basis.md) est substantiel et non-placeholder.
+        @args/params : md_path (Path) - chemin vers le fichier .md.
+        @return : List[str] - anomalies détectées (vide si conforme).
+        """
+        lname = md_path.name.lower()
+        if not (
+            lname in {"design_basis.md", "memo.md", "report.md"}
+            or lname.startswith("design_basis")
+        ):
+            return []
+        if not md_path.is_file():
+            return [f"{md_path.name}: missing markdown deliverable"]
+        size = md_path.stat().st_size
+        try:
+            text = md_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return []
+        if size < 1000 or "placeholder" in text.lower():
+            return [
+                f"{md_path.name}: minimal or placeholder markdown deliverable "
+                f"({size} bytes < 1000 bytes; write full basis, tables, conflicts, and JSON block)"
+            ]
+        return []
+
+    @staticmethod
+    def _extract_dxf_layers_and_count(
+        dxf_path: Path,
+    ) -> Optional[Tuple[Set[str], int]]:
+        """
+        @definition : Extrait les calques et le nombre d'entités modelspace d'un DXF (via ezdxf ou parseur ASCII).
+        @args/params : dxf_path (Path) - chemin du fichier .dxf.
+        @return : Optional[Tuple[Set[str], int]] - (calques, nb_entités) ou None si illisible.
+        """
+        try:
+            import ezdxf
+
+            doc = ezdxf.readfile(str(dxf_path))
+            layers = {str(layer.dxf.name) for layer in doc.layers}
+            count = len(list(doc.modelspace()))
+            return (layers, count)
+        except ImportError:
+            pass
+        except Exception:
+            return None
+
+        # Repli hors-ligne : lecture directe des paires (code, valeur) d'un DXF ASCII
+        try:
+            raw_lines = dxf_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            return None
+        if len(raw_lines) < 4:
+            return None
+        layers: Set[str] = set()
+        entity_count = 0
+        section = ""
+        table_name = ""
+        in_layer_record = False
+        has_section = False
+        idx = 0
+        while idx + 1 < len(raw_lines):
+            code = raw_lines[idx].strip()
+            val = raw_lines[idx + 1].strip()
+            idx += 2
+            if code == "0" and val == "SECTION":
+                has_section = True
+                section = ""
+                table_name = ""
+                in_layer_record = False
+            elif code == "2" and has_section and not section:
+                section = val.upper()
+            elif code == "0" and val == "ENDSEC":
+                section = ""
+                table_name = ""
+                in_layer_record = False
+            elif section == "TABLES":
+                if code == "0" and val == "TABLE":
+                    table_name = ""
+                    in_layer_record = False
+                elif code == "2" and not table_name:
+                    table_name = val.upper()
+                elif code == "0" and val == "ENDTAB":
+                    table_name = ""
+                    in_layer_record = False
+                elif table_name == "LAYER":
+                    if code == "0" and val == "LAYER":
+                        in_layer_record = True
+                    elif code == "0":
+                        in_layer_record = False
+                    elif in_layer_record and code == "2" and val:
+                        layers.add(val)
+            elif section == "ENTITIES" and code == "0" and val != "ENDSEC":
+                entity_count += 1
+        if not has_section:
+            return None
+        return (layers, entity_count)
+
+    def _check_template_parity(self, deliverable_path: Path) -> List[str]:
+        """
+        @definition : Vérifie qu'un livrable .xlsx ou .dxf préserve les onglets, colonnes et calques de templates/<nom>_template.*.
+        @args/params : deliverable_path (Path) - fichier livrable extrait ou direct.
+        @return : List[str] - violations de parité template détectées.
+        """
+        templates_dir = self.output_dir / "templates"
+        if not templates_dir.is_dir():
+            return []
+        suffix = deliverable_path.suffix.lower()
+        if suffix not in {".xlsx", ".dxf"}:
+            return []
+
+        # Associer templates/<nom>_template.<ext> au livrable <nom>.<ext>
+        matched_tpl: Optional[Path] = None
+        target_name = deliverable_path.name.lower()
+        for tpl in sorted(templates_dir.iterdir()):
+            if not tpl.is_file() or tpl.suffix.lower() != suffix:
+                continue
+            tpl_stem = tpl.stem.lower()
+            if tpl_stem.endswith("_template"):
+                canonical = f"{tpl_stem[: -len('_template')]}{suffix}"
+                if canonical == target_name:
+                    matched_tpl = tpl
+                    break
+        if matched_tpl is None:
+            return []
+
+        errors: List[str] = []
+        if suffix == ".xlsx":
+            try:
+                import openpyxl
+            except ImportError:
+                return []
+            try:
+                tpl_wb = openpyxl.load_workbook(str(matched_tpl), data_only=False)
+                del_wb = openpyxl.load_workbook(str(deliverable_path), data_only=False)
+            except Exception as exc:
+                return [
+                    f"{deliverable_path.name}: template_parity violation (unreadable workbook: {exc})"
+                ]
+            try:
+                tpl_sheets = list(tpl_wb.sheetnames)
+                del_sheets = set(del_wb.sheetnames)
+                missing_sheets = [s for s in tpl_sheets if s not in del_sheets]
+                if missing_sheets:
+                    errors.append(
+                        f"{deliverable_path.name}: template_parity violation "
+                        f"(missing sheets {missing_sheets} from templates/{matched_tpl.name}; "
+                        f"copy templates/{matched_tpl.name} as starting base instead of rebuilding from scratch)"
+                    )
+                for sname in tpl_sheets:
+                    if sname not in del_sheets:
+                        continue
+                    t_ws = tpl_wb[sname]
+                    d_ws = del_wb[sname]
+                    tpl_headers = [
+                        str(c).strip()
+                        for c in next(t_ws.iter_rows(min_row=1, max_row=1, values_only=True), ())
+                        if c is not None and str(c).strip()
+                    ]
+                    if not tpl_headers:
+                        continue
+                    del_headers_pool: Set[str] = set()
+                    for row in d_ws.iter_rows(min_row=1, max_row=3, values_only=True):
+                        for c in row:
+                            if c is not None and str(c).strip():
+                                del_headers_pool.add(str(c).strip().lower())
+                    missing_cols = [
+                        h for h in tpl_headers if h.lower() not in del_headers_pool
+                    ]
+                    if missing_cols:
+                        errors.append(
+                            f"{deliverable_path.name}[{sname}]: template_parity violation "
+                            f"(missing header columns {missing_cols[:6]} from templates/{matched_tpl.name}; "
+                            f"copy templates/{matched_tpl.name} and preserve its headers)"
+                        )
+            finally:
+                tpl_wb.close()
+                del_wb.close()
+        elif suffix == ".dxf":
+            tpl_info = self._extract_dxf_layers_and_count(matched_tpl)
+            del_info = self._extract_dxf_layers_and_count(deliverable_path)
+            if del_info is None:
+                return [
+                    f"{deliverable_path.name}: template_parity violation "
+                    f"(unreadable DXF; load templates/{matched_tpl.name} with ezdxf.readfile())"
+                ]
+            del_layers, del_count = del_info
+            if tpl_info is not None:
+                tpl_layers, _ = tpl_info
+                ignored = {"0", "defpoints"}
+                missing_layers = sorted(
+                    ly for ly in tpl_layers if ly.lower() not in ignored and ly not in del_layers
+                )
+                if missing_layers:
+                    errors.append(
+                        f"{deliverable_path.name}: template_parity violation "
+                        f"(missing layers {missing_layers[:8]} from templates/{matched_tpl.name}; "
+                        f"load templates/{matched_tpl.name} with ezdxf.readfile() and preserve its layers/footprint)"
+                    )
+            if del_count < 5:
+                errors.append(
+                    f"{deliverable_path.name}: template_parity violation "
+                    f"(only {del_count} DXF entities in modelspace < 5)"
+                )
+        return errors
+
+    def _collect_active_workspace_docs(self) -> Dict[str, str]:
+        """
+        @definition : Inventorie les identifiants de documents actifs sous project/ et library/ (hors archives/obsolètes).
+        @args/params : Aucun (utilise self.output_dir).
+        @return : Dict[str, str] - table token_majuscule -> chemin relatif du document actif.
+        """
+        allowed_exts = {
+            ".pdf",
+            ".docx",
+            ".xlsx",
+            ".csv",
+            ".dxf",
+            ".ifc",
+            ".ply",
+            ".xml",
+            ".md",
+        }
+        tokens: Dict[str, str] = {}
+        for root_name in ("project", "library"):
+            root_dir = self.output_dir / root_name
+            if not root_dir.is_dir():
+                continue
+            for path in sorted(root_dir.rglob("*")):
+                if not path.is_file() or path.suffix.lower() not in allowed_exts:
+                    continue
+                if path.name.lower() in {"readme.txt", "sha256sums"}:
+                    continue
+                rel_posix = path.relative_to(self.output_dir).as_posix()
+                rel_lower = rel_posix.lower()
+                rel_upper = rel_posix.upper()
+                if "90_archive" in rel_lower or any(
+                    tok in rel_upper for tok in OBSOLETE_DOC_TOKENS
+                ):
+                    continue
+                candidates = [path.name.upper(), path.stem.upper()]
+                parts = path.stem.split("_")
+                if parts and len(parts[0]) >= 4:
+                    candidates.append(parts[0].upper())
+                if len(parts) >= 2 and parts[0].upper() in {"UFC", "29"}:
+                    candidates.append(f"{parts[0]}_{parts[1]}".upper())
+                for tok in candidates:
+                    if len(tok) >= 4:
+                        tokens[tok] = rel_posix
+        return tokens
+
     @classmethod
     def _check_constraint_register(
-        cls, reg_path: Path, min_rows: int = 0
+        cls,
+        reg_path: Path,
+        min_rows: int = 0,
+        active_doc_tokens: Optional[Dict[str, str]] = None,
     ) -> List[str]:
         """
-        @definition : Vérifie l'exhaustivité et l'absence de distracteurs dans un registre (.csv/.xlsx/.json).
-        @args/params : reg_path (Path), min_rows (int) - seuil minimal de lignes actives.
+        @definition : Vérifie l'exhaustivité, l'absence de distracteurs et la provenance active d'un registre (.csv/.xlsx/.json).
+        @args/params : reg_path (Path), min_rows (int), active_doc_tokens (Optional[Dict[str, str]]).
         @return : List[str] - liste des erreurs détectées (vide si conforme).
         """
         rows: List[List[str]] = []
@@ -2268,6 +2558,45 @@ class DeliverablePackager:
                 errors.append(
                     f"{reg_path.name}: only {len(entries)} active rows (< {min_rows})"
                 )
+            if active_doc_tokens and entries:
+                matched_rows = 0
+                distinct_docs: Set[str] = set()
+                for entry in entries:
+                    serialized = (
+                        entry
+                        if isinstance(entry, str)
+                        else json.dumps(entry, ensure_ascii=False)
+                    ).upper()
+                    hits = {
+                        rel_doc
+                        for tok, rel_doc in active_doc_tokens.items()
+                        if tok in serialized
+                    }
+                    if hits:
+                        matched_rows += 1
+                        distinct_docs.update(hits)
+                sample_docs = sorted(
+                    {Path(v).name for v in active_doc_tokens.values()}
+                )[:8]
+                total_active_project = len(
+                    {
+                        v
+                        for v in active_doc_tokens.values()
+                        if v.startswith("project/")
+                    }
+                )
+                if matched_rows / len(entries) < 0.60:
+                    errors.append(
+                        f"{reg_path.name}: provenance violation (only {matched_rows}/{len(entries)} "
+                        "rows cite an actual active project/library document ID; inspect and cite "
+                        f"real active files such as {', '.join(sample_docs)})"
+                    )
+                if total_active_project >= 8 and len(distinct_docs) < 5:
+                    errors.append(
+                        f"{reg_path.name}: provenance coverage too narrow (only {len(distinct_docs)} "
+                        f"distinct active documents cited across {total_active_project} active project "
+                        "files; read all active project/ folders and register constraints from each)"
+                    )
             return errors
         else:
             return []
@@ -2286,6 +2615,41 @@ class DeliverablePackager:
             errors.append(
                 f"{reg_path.name}: only {len(data_rows)} active rows (< {min_rows})"
             )
+        if active_doc_tokens and data_rows:
+            matched_rows = 0
+            distinct_docs = set()
+            for row in data_rows:
+                joined = " ".join(row).upper()
+                hits = {
+                    rel_doc
+                    for tok, rel_doc in active_doc_tokens.items()
+                    if tok in joined
+                }
+                if hits:
+                    matched_rows += 1
+                    distinct_docs.update(hits)
+            sample_docs = sorted(
+                {Path(v).name for v in active_doc_tokens.values()}
+            )[:8]
+            total_active_project = len(
+                {
+                    v
+                    for v in active_doc_tokens.values()
+                    if v.startswith("project/")
+                }
+            )
+            if matched_rows / len(data_rows) < 0.60:
+                errors.append(
+                    f"{reg_path.name}: provenance violation (only {matched_rows}/{len(data_rows)} "
+                    "rows cite an actual active project/library document ID; inspect and cite "
+                    f"real active files such as {', '.join(sample_docs)})"
+                )
+            if total_active_project >= 8 and len(distinct_docs) < 5:
+                errors.append(
+                    f"{reg_path.name}: provenance coverage too narrow (only {len(distinct_docs)} "
+                    f"distinct active documents cited across {total_active_project} active project "
+                    "files; read all active project/ folders and register constraints from each)"
+                )
         return errors
 
     @staticmethod
@@ -2309,6 +2673,7 @@ class DeliverablePackager:
         errors: List[str] = []
         min_reg_rows = 20 if len(self.initial_files) >= 20 else 0
         has_initial_xlsx = any(f.lower().endswith(".xlsx") for f in self.initial_files)
+        active_doc_tokens = self._collect_active_workspace_docs()
         try:
             with zipfile.ZipFile(str(zip_path), "r") as zf:
                 bad_member = zf.testzip()
@@ -2323,12 +2688,28 @@ class DeliverablePackager:
                         lower_m = member.lower()
                         is_xlsx = lower_m.endswith(".xlsx")
                         is_csv = lower_m.endswith(".csv")
+                        is_pdf = lower_m.endswith(".pdf")
+                        is_md = lower_m.endswith(".md")
+                        is_dxf = lower_m.endswith(".dxf")
                         is_reg_json = lower_m.endswith(".json") and self._is_register_name(
                             member
                         )
-                        if not (is_xlsx or is_csv or is_reg_json):
+                        if not (
+                            is_xlsx
+                            or is_csv
+                            or is_pdf
+                            or is_md
+                            or is_dxf
+                            or is_reg_json
+                        ):
                             continue
                         extracted = Path(zf.extract(member, path=tmp_dir))
+                        if is_pdf:
+                            errors.extend(self._check_pdf_deliverable(extracted))
+                        if is_md:
+                            errors.extend(self._check_markdown_deliverable(extracted))
+                        if is_dxf:
+                            errors.extend(self._check_template_parity(extracted))
                         if is_xlsx:
                             req_formulas = (
                                 has_initial_xlsx
@@ -2344,10 +2725,13 @@ class DeliverablePackager:
                                     extracted, min_rows=min_reg_rows
                                 )
                             )
+                            errors.extend(self._check_template_parity(extracted))
                         if self._is_register_name(member):
                             errors.extend(
                                 self._check_constraint_register(
-                                    extracted, min_rows=min_reg_rows
+                                    extracted,
+                                    min_rows=min_reg_rows,
+                                    active_doc_tokens=active_doc_tokens,
                                 )
                             )
         except Exception as exc:
@@ -2366,6 +2750,7 @@ class DeliverablePackager:
         zip_errors: List[str] = []
         min_reg_rows = 20 if len(self.initial_files) >= 20 else 0
         has_initial_xlsx = any(f.lower().endswith(".xlsx") for f in self.initial_files)
+        active_doc_tokens = self._collect_active_workspace_docs()
 
         if expected_files:
             status: Dict[str, Any] = {}
@@ -2402,9 +2787,12 @@ class DeliverablePackager:
                     if self._is_register_name(target_path.name):
                         x_errs.extend(
                             self._check_constraint_register(
-                                target_path, min_rows=min_reg_rows
+                                target_path,
+                                min_rows=min_reg_rows,
+                                active_doc_tokens=active_doc_tokens,
                             )
                         )
+                    x_errs.extend(self._check_template_parity(target_path))
                     if x_errs:
                         is_valid = False
                         zip_errors.extend(x_errs)
@@ -2412,7 +2800,9 @@ class DeliverablePackager:
                     target_path.name
                 ):
                     r_errs = self._check_constraint_register(
-                        target_path, min_rows=min_reg_rows
+                        target_path,
+                        min_rows=min_reg_rows,
+                        active_doc_tokens=active_doc_tokens,
                     )
                     if r_errs:
                         is_valid = False
@@ -2512,6 +2902,12 @@ class DeliverablePackager:
             lower_rel = rel.lower()
             if lower_rel.endswith(".zip"):
                 zip_errors.extend(self._audit_zip_deliverable(candidate))
+            elif lower_rel.endswith(".pdf") and lower_rel.startswith("output/"):
+                zip_errors.extend(self._check_pdf_deliverable(candidate))
+            elif lower_rel.endswith(".md") and lower_rel.startswith("output/"):
+                zip_errors.extend(self._check_markdown_deliverable(candidate))
+            elif lower_rel.endswith(".dxf") and lower_rel.startswith("output/"):
+                zip_errors.extend(self._check_template_parity(candidate))
             elif lower_rel.endswith(".xlsx"):
                 req_formulas = (
                     has_initial_xlsx and not self._is_register_name(candidate.name)
@@ -2522,15 +2918,24 @@ class DeliverablePackager:
                 zip_errors.extend(
                     self._check_xlsx_register_sheets(candidate, min_rows=min_reg_rows)
                 )
+                zip_errors.extend(self._check_template_parity(candidate))
                 if self._is_register_name(candidate.name):
                     zip_errors.extend(
-                        self._check_constraint_register(candidate, min_rows=min_reg_rows)
+                        self._check_constraint_register(
+                            candidate,
+                            min_rows=min_reg_rows,
+                            active_doc_tokens=active_doc_tokens,
+                        )
                     )
             elif (
                 lower_rel.endswith(".csv") or lower_rel.endswith(".json")
             ) and self._is_register_name(candidate.name):
                 zip_errors.extend(
-                    self._check_constraint_register(candidate, min_rows=min_reg_rows)
+                    self._check_constraint_register(
+                        candidate,
+                        min_rows=min_reg_rows,
+                        active_doc_tokens=active_doc_tokens,
+                    )
                 )
 
         all_valid = (
@@ -2664,6 +3069,20 @@ def build_default_hooks(
                 "geometry.assign_representation(model, product=bldg, representation=rep), "
                 "les Psets de site sur IfcSite, et vérifie la séparation 2D des bâtiments "
                 "et des routes (shapely) avant d'écrire submission/model.ifc."
+            )
+        if (
+            "template_parity violation" in joined
+            or "provenance violation" in joined
+            or "provenance coverage" in joined
+            or "placeholder or empty PDF" in joined
+            or "placeholder markdown" in joined
+        ):
+            hint += (
+                " Indice livrables submission.zip : (1) copie les fichiers de templates/ "
+                "comme base (ne recrée jamais les .xlsx/.dxf à partir de zéro), (2) lis tous "
+                "les documents actifs de project/ (hors 90_archive/ et SUPERSEDED) et cite "
+                "leurs vrais identifiants dans constraint_register.xlsx, et (3) génère un "
+                "vrai calculations.pdf multi-sections (>= 2 Ko) et un design_basis.md complet."
             )
         return (
             "[HOOK_AUDIT] ⚠️ Problèmes détectés sur les livrables générés : "

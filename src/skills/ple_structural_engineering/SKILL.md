@@ -6,7 +6,8 @@ description: Guide de mécanique des structures, de réconciliation géométriqu
 # Skill Phase 2 — Ingénierie des Structures (`ple-structural-engineering`)
 
 ## 1. Réconciliation géométrique *as-built* & hiérarchie documentaire
-- **Ne jamais se fier aux seuls plans 2D initiaux** : réconcilier systématiquement la géométrie réelle à partir du modèle `.ifc`, du nuage de points `.ply`, des RFI approuvées, des bordereaux de fabrication et des plans de détail récents (contours non rectangulaires, trémies de toiture, ouvertures de quais, position réelle des RTU et écrans).
+- **Ne jamais se fier aux seuls plans 2D initiaux** : lire **tous les fichiers actifs** de `project/` (`00_admin`, `10_drawings`, `20_survey`, `30_structural`, `40_wind`, `70_procurement`) par script Python (`pymupdf`, `python-docx`, `openpyxl`, `ezdxf`) en réconciliant la géométrie réelle à partir du modèle `.ifc`, du nuage de points `.ply`, des RFI approuvées, des bordereaux de fabrication et des plans de détail récents (contours non rectangulaires, trémies de toiture, ouvertures de quais, position réelle des RTU et écrans).
+- **Toujours copier `templates/*.xlsx` et `templates/*.dxf`** comme point de départ (ne jamais repartir d'un classeur ou DXF vierge), et charger strictement les codes produits/jauges autorisés depuis `project/70_procurement/` (ne jamais inventer un code hors catalogue).
 - Purger impérativement les distracteurs : archives `90_archive/`, documents `SUPERSEDED` / `CANCELLED`, notes préliminaires antérieures et études portant sur d'autres bâtiments ou lots (`Hall A` vs `Hall C`, autre parcelle).
 - **Règles strictes du `constraint_register.xlsx`** :
   - Respecter le plafond de lignes lues (ex. $150$ ou $400$ lignes) et le seuil couperet de précision ($0{,}60$).
@@ -29,7 +30,7 @@ description: Guide de mécanique des structures, de réconciliation géométriqu
 ## 3. Conventions de signes, CAO DXF & rédaction
 - **Conventions numériques** : vérifier si les colonnes attendent des **magnitudes positives** ou des valeurs signées, et respecter exactement les noms d'onglets, clés JSON, colonnes et unités (`ft`, `kip`, `plf`, `psf`, `in`) des fichiers de `templates/` (sans suffixe `_TEMPLATE` dans le livrable final).
 - **Plans `.dxf` (`ezdxf`)** : travailler en pieds sur l'origine de la grille bâtiment, créer exactement les calques imposés, fermer toutes les polylignes de zones (`LWPOLYLINE` fermées) et placer les étiquettes `TEXT` à l'intérieur de chaque polygone.
-- **Note `design_basis.md`** : inclure tous les tableaux et le bloc JSON requis, justifier la résolution des conflits documentaires, et **ne jamais copier verbatim une séquence $\ge 16$ mots** issue d'une norme fournie (paraphraser systématiquement).
+- **Note `design_basis.md` & `calculations.pdf`** : générer un vrai `calculations.pdf` multi-sections (`>= 2 Ko`, via `pymupdf` ou `matplotlib.backends.backend_pdf`) et un `design_basis.md` complet (`>= 1,5 Ko`) incluant tous les tableaux et le bloc JSON requis — **jamais** de fichier *placeholder* ; justifier la résolution des conflits documentaires, et **ne jamais copier verbatim une séquence $\ge 16$ mots** issue d'une norme fournie (paraphraser systématiquement).
 
 ## 4. Checklist déterministe pré-`finish`
 - [ ] `output/submission.zip` généré tôt puis mis à jour, $< 25\text{ Mo}$, contenant tous les fichiers **à plat à la racine** (aucun dossier englobant, aucun suffixe `_TEMPLATE`).
