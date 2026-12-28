@@ -2312,3 +2312,83 @@ def test_zip_audit_enforces_pdf_md_template_parity_and_provenance(
     good = packager.validate_deliverables()
     assert good["all_valid"] is True, good["zip_errors"]
     assert good["zip_errors"] == []
+
+
+def test_template_parity_enforces_preseeded_rows_and_sheet_formulas(
+    tmp_path: Path,
+) -> None:
+    """
+    @definition : Vérifie que _check_template_parity rejette les lignes pré-remplies manquantes/vides et l'écrasement des formules Excel.
+    @args/params : tmp_path (Path) - dossier temporaire pytest.
+    @return : None.
+    """
+    openpyxl = pytest.importorskip("openpyxl")
+    from src.ple_hybrid_harness import DeliverablePackager
+
+    templates_dir = tmp_path / "templates"
+    templates_dir.mkdir(parents=True)
+    tpl_xlsx = templates_dir / "conveyance_study_template.xlsx"
+
+    # Template avec lignes pré-remplies C01/C02/C04/C06 et une feuille Cost à formule
+    wb_tpl = openpyxl.Workbook()
+    ws_circuits = wb_tpl.active
+    ws_circuits.title = "Circuits"
+    ws_circuits.append(["CircuitId", "LengthFt", "CostUsd"])
+    for cid in ("C01", "C02", "C04", "C06"):
+        ws_circuits.append([cid, None, None])
+    ws_cost = wb_tpl.create_sheet("Cost")
+    ws_cost.append(["Metric", "Value"])
+    ws_cost.append(["TotalUsd", "=SUM(Circuits!C2:C5)"])
+    ws_notes = wb_tpl.create_sheet("Instructions")
+    ws_notes.append(["Step", "Detail"])
+    ws_notes.append(["1", "Fill all circuit rows."])
+    ws_notes.append(["2", "Keep formulas intact."])
+    wb_tpl.save(tpl_xlsx)
+
+    packager = DeliverablePackager(
+        tmp_path,
+        initial_files={"templates/conveyance_study_template.xlsx"},
+    )
+
+    # Cas 1 : C04 absent, C06 vide, formule Cost remplacée par un flottant statique
+    bad_xlsx = tmp_path / "bad_conveyance_study.xlsx"
+    wb_bad = openpyxl.Workbook()
+    ws_bc = wb_bad.active
+    ws_bc.title = "Circuits"
+    ws_bc.append(["CircuitId", "LengthFt", "CostUsd"])
+    ws_bc.append(["C01", 100.0, 5000.0])
+    ws_bc.append(["C02", 120.0, 6000.0])
+    ws_bc.append(["C06", None, None])
+    ws_bcost = wb_bad.create_sheet("Cost")
+    ws_bcost.append(["Metric", "Value"])
+    ws_bcost.append(["TotalUsd", 11000.0])
+    ws_bnotes = wb_bad.create_sheet("Instructions")
+    ws_bnotes.append(["Step", "Detail"])
+    wb_bad.save(bad_xlsx)
+    target_bad = tmp_path / "conveyance_study.xlsx"
+    bad_xlsx.replace(target_bad)
+
+    bad_errors = packager._check_template_parity(target_bad)
+    assert any(
+        "missing or blank pre-seeded item rows" in e and "C04" in e and "C06" in e
+        for e in bad_errors
+    ), bad_errors
+    assert any(
+        "live Excel formulas '=...' from templates/conveyance_study_template.xlsx[Cost]" in e
+        for e in bad_errors
+    ), bad_errors
+
+    # Cas 2 : toutes les lignes C01/C02/C04/C06 remplies et formule Cost préservée => OK
+    wb_good = openpyxl.load_workbook(str(tpl_xlsx))
+    ws_gc = wb_good["Circuits"]
+    for row_idx, length_val, cost_val in (
+        (2, 100.0, 5000.0),
+        (3, 120.0, 6000.0),
+        (4, 90.0, 4500.0),
+        (5, 110.0, 5500.0),
+    ):
+        ws_gc.cell(row=row_idx, column=2, value=length_val)
+        ws_gc.cell(row=row_idx, column=3, value=cost_val)
+    wb_good.save(target_bad)
+
+    assert packager._check_template_parity(target_bad) == []

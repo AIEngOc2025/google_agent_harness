@@ -1357,7 +1357,7 @@ async def run_bi_model_agent(
     exploration_model: str = "gemini-3.8-flash",
     reasoning_model: Optional[str] = None,
     max_calls: int = 150,
-    phase1_max_calls: int = 25,
+    phase1_max_calls: int = 6,
     budget_sec: int = 3000,
     max_output_tokens: int = 8192,
     max_gate_rejections: int = 3,

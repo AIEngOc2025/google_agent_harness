@@ -2434,6 +2434,71 @@ class DeliverablePackager:
                             f"(missing header columns {missing_cols[:6]} from templates/{matched_tpl.name}; "
                             f"copy templates/{matched_tpl.name} and preserve its headers)"
                         )
+                    # Vérifier la complétude des lignes d'identifiants pré-remplies (colonne A)
+                    lower_sname = sname.lower()
+                    skip_sheet = any(
+                        tok in lower_sname
+                        for tok in ("instruction", "readme", "note", "legend")
+                    )
+                    if not skip_sheet:
+                        tpl_ids: List[str] = []
+                        seen_ids: Set[str] = set()
+                        ignore_prefixes = ("note", "total", "example", "subtotal")
+                        for t_row in t_ws.iter_rows(min_row=2, values_only=True):
+                            if not t_row or t_row[0] is None:
+                                continue
+                            raw_id = str(t_row[0]).strip()
+                            if not raw_id or raw_id.startswith("=") or len(raw_id) > 32:
+                                continue
+                            if raw_id.lower().startswith(ignore_prefixes):
+                                continue
+                            key_id = raw_id.lower()
+                            if key_id not in seen_ids:
+                                seen_ids.add(key_id)
+                                tpl_ids.append(raw_id)
+                        if len(tpl_ids) >= 2:
+                            del_row_filled: Dict[str, bool] = {}
+                            for d_row in d_ws.iter_rows(min_row=2, values_only=True):
+                                if not d_row or d_row[0] is None:
+                                    continue
+                                d_id = str(d_row[0]).strip().lower()
+                                if not d_id:
+                                    continue
+                                has_data = any(
+                                    c is not None and str(c).strip() != ""
+                                    for c in d_row[1:]
+                                )
+                                del_row_filled[d_id] = del_row_filled.get(d_id, False) or has_data
+                            missing_or_blank = [
+                                rid for rid in tpl_ids if not del_row_filled.get(rid.lower(), False)
+                            ]
+                            if missing_or_blank:
+                                errors.append(
+                                    f"{deliverable_path.name}[{sname}]: template_parity violation "
+                                    f"(missing or blank pre-seeded item rows {missing_or_blank[:8]} "
+                                    f"from templates/{matched_tpl.name}; populate every pre-seeded row)"
+                                )
+
+                    # Vérifier que les onglets contenant des formules dans le template conservent des formules vivantes
+                    tpl_formula_count = sum(
+                        1
+                        for t_row in t_ws.iter_rows(values_only=True)
+                        for c in t_row
+                        if isinstance(c, str) and c.strip().startswith("=")
+                    )
+                    if tpl_formula_count >= 1:
+                        del_formula_count = sum(
+                            1
+                            for d_row in d_ws.iter_rows(values_only=True)
+                            for c in d_row
+                            if isinstance(c, str) and c.strip().startswith("=")
+                        )
+                        if del_formula_count == 0:
+                            errors.append(
+                                f"{deliverable_path.name}[{sname}]: template_parity violation "
+                                f"(live Excel formulas '=...' from templates/{matched_tpl.name}[{sname}] "
+                                f"were overwritten with static values; keep dynamic formulas)"
+                            )
             finally:
                 tpl_wb.close()
                 del_wb.close()

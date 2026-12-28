@@ -56,6 +56,7 @@ async def solve(session: taskbridge.Session) -> str:
         timeout=1800,
     )
     max_calls = int(os.environ.get("MAX_CALLS", os.environ.get("MAX_TURNS", "150")))
+    phase1_max_calls = int(os.environ.get("PHASE1_MAX_CALLS", "6"))
     budget_sec = _resolve_budget_sec(session)
     max_output_tokens = int(os.environ.get("MAX_OUTPUT_TOKENS", "8192"))
 
@@ -66,6 +67,7 @@ async def solve(session: taskbridge.Session) -> str:
             exploration_model=model,
             reasoning_model=model,
             max_calls=max_calls,
+            phase1_max_calls=phase1_max_calls,
             budget_sec=budget_sec,
             max_output_tokens=max_output_tokens,
         )

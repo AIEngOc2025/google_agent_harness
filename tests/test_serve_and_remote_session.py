@@ -292,3 +292,28 @@ def test_run_bi_model_agent_stops_cleanly_when_cancelled(tmp_path: Path) -> None
     )
     assert summary["final_message"] == "cancelled cleanly"
     assert summary["phase1_calls"] == 0
+
+
+def test_serve_passes_phase1_max_calls_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    @definition : Vérifie que serve.solve transmet phase1_max_calls=6 par défaut et respecte PHASE1_MAX_CALLS.
+    @args/params : monkeypatch (pytest.MonkeyPatch).
+    @return : None.
+    """
+    captured: List[int] = []
+
+    async def _fake_bi_model(**kwargs: Any) -> Dict[str, Any]:
+        captured.append(int(kwargs["phase1_max_calls"]))
+        return {"final_message": "ok"}
+
+    monkeypatch.setenv("MODEL_NAME", "gemini-3.8-flash")
+    monkeypatch.delenv("PHASE1_MAX_CALLS", raising=False)
+    monkeypatch.setattr(serve, "run_bi_model_agent", _fake_bi_model)
+
+    sess = _FakeRemoteSession(limits={"agent_timeout_sec": 3600})
+    assert asyncio.run(serve.solve(sess)) == "ok"
+    assert captured == [6]
+
+    monkeypatch.setenv("PHASE1_MAX_CALLS", "9")
+    assert asyncio.run(serve.solve(sess)) == "ok"
+    assert captured == [6, 9]
