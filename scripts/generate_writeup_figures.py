@@ -640,19 +640,19 @@ def generate_fig3_dev_failures(output_path: Path) -> None:
         "MEP Routing\nclashes (11,935 → 1)",
         "MEP Routing\nLLM calls (75 → 45)",
         "MV Study (Gemma 4)\nscore (0.0016 → 0.0034)",
-        "MV Study (Gemini 3.8)\nscore (0.0096 → 0.0182)",
+        "MV Study (Gemini 3.8)\nscore (0.0096 → 0.0192)",
         "MV Study (Gemma 4)\nregister rows (1 → 40)",
         "Wind Diaphragm\nPDF size (62 B → 27.1 KB)",
     ]
     # Variation relative / facteur exprimé en pourcentage de progression ou réduction
     # On trace une échelle lisible 0–100% représentant le taux d'amélioration (normalisé) avec valeurs exactes
-    pct_score = [99.99, 40.0, 52.2, 47.1, 97.5, 99.8]
+    pct_score = [99.99, 40.0, 52.2, 49.8, 97.5, 99.8]
     colors_b = [COLOR_TEAL, COLOR_TEAL, COLOR_BLUE, COLOR_BLUE, COLOR_PURPLE, COLOR_AMBER]
     exact_tags = [
         "-99.99% clashes",
         "-40% calls",
         "+109% score",
-        "+89% score",
+        "+99% score (38 calls)",
         "40x rows (5/5 formulas)",
         "437x PDF (zip 85 KB)*",
     ]

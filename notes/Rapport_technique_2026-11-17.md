@@ -853,3 +853,37 @@ contrôleur et du vérificateur reste donc non démontrée.
 | **Structure** | `wind-diaphragm-shear` | **`RETURNCODE: 0`**, **`valid: 1.0`**, **`parse_ok: true`**, `85 Ko` zip (`Z1–Z4` validés) |
 
 - **Prochaine étape** : audit et empaquetage de la soumission officielle PLE (`submission.yaml`, `serve.py`, `harness.py`, `artifacts/`, licence, poids `< 1 GiB`) et préparation du writeup Étape 1.
+
+---
+
+## Addendum technique — 28 décembre 2026
+
+### Validation `kit check --cancel-test`, Lots 3A/3C/3B & record `e8acf94`
+
+- **Soumission & infrastructure (`627632d` → `47fb60e` → `a8e4fb4`)** :
+  - `kit check . --cancel-test` **`exit 0`** : `submission.yaml` (`google-cloud/gemini-3.8-flash`, egress `none`), bundle Docker **`365 MiB`** (`plebench-serve:13cd1c111fe9aa4e`), `model` (`0.6 s`), `listen` (`4 s`), `smoke` (`19 s`, `3` req), `mcp` (`33 s`, `9` req), `cancel` (`<= 10 s`). Seul `[WARN] artifacts` reste attendu avant le Lot 3B.
+  - Lot 3A/3C (`47fb60e`) : `artifacts/` nettoyé et dé-ignoré, [`scripts/generate_writeup_figures.py`](../scripts/generate_writeup_figures.py) (3 PNG 300 DPI + `--metrics-csv`), `writeup_submission.md` réécrit (`<= 2 000` mots).
+  - Lot 3B incrémental (`a8e4fb4`) : [`scripts/run_lot3b_by_discipline.py`](../scripts/run_lot3b_by_discipline.py) (`structural` 4, `mechanical` 7, `electrical` 9, `civil` 9), gel `harness.tree`, reprise `--resume` et export `runs/lot3b_metrics.csv`. Espace disque local porté de **`9,8 GiB` à `35 GiB` libres**.
+- **Correctifs issus des runs Kaggle AI (`e8acf94`, `85 passed, 2 skipped`)** :
+  - `phase1_max_calls=6` par défaut dans [`harness.py`](../harness.py) et transmis par [`serve.py`](../serve.py) (`PHASE1_MAX_CALLS`).
+  - Parité template Excel renforcée dans `_check_template_parity()` ([`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py)) : vérification des identifiants pré-remplis colonne A (non manquants/non vides) et conservation d'au moins une formule vivante sur tout onglet à formules du template.
+  - Retry borné (3 tentatives) sur `ResponseParsingError` dans `KBenchAdapter._prompt_model` (Cellule 19 Kaggle uniquement).
+
+### Comparatif `mv-conveyance-study` (`google/gemini-3.8-flash`, zéro *grader-in-the-loop*)
+
+| Métrique | 15 déc. sans MoE (`db444f28`) | 15 déc. MoE (`c33a599a`) | 28 déc. `a8e4fb4` (`41fc32a2`) | **28 déc. `e8acf94` (`695d1848`)** | Delta vs baseline |
+|---|---:|---:|---:|---:|---|
+| `combined_score` | `0.00963` | `0.01822` | `0.00813` | **`0.01918`** | **`+99 %` (`2,0×`)** |
+| `reward.txt` | `0.0822` | `0.1160` | `0.0595` | **`0.1191`** | **`+45 %`** |
+| `mean_p` | `0.2131` | `0.3007` | `0.1543` | **`0.3087`** | **`+45 %`** |
+| Circuits parsés (`P=1`) | — | — | `3/5` (`C04`,`C06` `0`) | **`5/5`** | **100 %** |
+| `register_rows` / `wrong` | `4` / `0` | `16` / `0` | `42` / `0` | **`35` / `0`** | **`8,8×` (`0` erreur)** |
+| `register_recall_hard` | `0.000` | `0.282` | `0.333` | **`0.3846`** | **`+0.385`** |
+| `findings_found` | — | `2/7` | `1/7` | **`4/7`** (`S11,S12,S15,S16`) | **`2×` vs MoE** |
+| Appels (`P1` / `P2`) | `25` | `73` | `19` (`14`/`5`) | **`38` (`6`/`32`)** | **`-48 %` vs MoE** |
+| Durée | `187,6 s` | `676,6 s` | `235,7 s` | **`386,3 s`** | **`-43 %` vs MoE** |
+
+- **Goulot restant `mv-conveyance-study`** : `S10_formulas_live` reste `{'formulas': True, 'propagates': False}` (`cost_usd=null`) sur les 5 circuits.
+- **Note `wind-diaphragm-shear` (adaptateur Kaggle `kbench`)** : `ERROR` appel `14` (`41fc32a2`) → appel `29` (`695d1848`, 3 retries `ResponseParsingError` réussis, `567,5 s`) avant troncature JSON sur un script `solve.py` de `22 135` caractères (`write_workspace_file`). Limite spécifique au schéma JSON strict de `kbench.llm.prompt` sous `MAX_OUTPUT_TOKENS=8192` (non présente dans les appels d'outils OpenAI natifs de `serve.py`).
+- **Quota Kaggle AI du 28 déc.** : `$5.51 / $10.00` quotidien (`$4.49` restant), `$5.51 / $100.00` mensuel.
+- **Prochaine étape** : démarrer le pré-vol Lot 3B local (`kit/model_proxy/start.sh` Vertex AI + `local.env`) puis exécuter **Jour 1 (`structural`, 4 tâches)** via `scripts/run_lot3b_by_discipline.py`.

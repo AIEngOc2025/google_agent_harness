@@ -1009,3 +1009,34 @@ variantes.
   - **Génie Civil** (`data-center-site-model`) : `1_schema: PASS`, `2_geometry: PASS`, **`combined_score = 0.235`** (`8/17` contraintes).
   - **Structure** (`wind-diaphragm-shear`) : `RETURNCODE: 0`, `valid: 1.0`, `parse_ok: true`, `85 Ko` zip (`Z1–Z4` validés).
 - **Prochaine étape** : auditer et préparer le package de soumission officiel PLE (`submission.yaml`, `serve.py`, `harness.py`, `artifacts/`, licence, poids `< 1 GiB`, writeup Étape 1).
+
+---
+
+# Note quotidienne – 28 décembre 2026
+
+## Validation soumission officielle (`kit check --cancel-test`), Lot 3A/3C/3B & record `mv-conveyance-study` (`e8acf94`)
+
+- **Conformité soumission P0 / Lots 1–2 (`627632d`)** :
+  - [`serve.py`](../serve.py) corrigé autour de `taskbridge.run(solve)`, `AsyncOpenAI(..., max_retries=5, timeout=1800)`, budget dynamique (`agent_timeout_sec - 120`) et clôture propre sur `taskbridge.Cancelled`.
+  - [`harness.py`](../harness.py) étendu au mode officiel 2-conteneurs (`bash`, `session.exec`/`read_file`/`write_file`, MCP via `taskbridge.MCPClient`, `WorkingMemory` dans `/tmp` en conteneur lecture seule, `COMPACT_AT_TOKENS=400000`).
+  - `LICENSE` Apache-2.0 complet, `requirements.txt` sans `torch`, `kit check . --cancel-test` **`PASS`** (bundle **`365 MiB`**, `model`/`listen`/`smoke`/`mcp`/`cancel` au vert ; `[WARN] artifacts` attendu avant le Lot 3B).
+- **Lot 3A + 3C (`47fb60e`)** :
+  - Nettoyage des stubs du 17 nov. dans `artifacts/` (désormais suivi dans `.gitignore`).
+  - Installation de `matplotlib==3.11.2` en dépendance dev uniquement ; création de [`scripts/generate_writeup_figures.py`](../scripts/generate_writeup_figures.py) (3 PNG 300 DPI dans `graphics/` + option `--metrics-csv`).
+  - Réécriture de `writeup_submission.md` (strictement `<= 2 000` mots, zéro *grader-in-the-loop*, zéro score fictif).
+- **Préparation Lot 3B incrémental 4 jours (`a8e4fb4`)** :
+  - Création de [`scripts/run_lot3b_by_discipline.py`](../scripts/run_lot3b_by_discipline.py) et [`tests/test_lot3b_runner.py`](../tests/test_lot3b_runner.py) : découpage dynamique des 29 tâches (`structural` 4, `mechanical` 7, `electrical` 9, `civil` 9), gardes pré-vol (disque, gel `harness.tree`, proxy TCP, `HF_TOKEN`, Docker), état `runs/lot3b_state.json`, export `runs/lot3b_metrics.csv`, `--resume`/`--regrade`/`--prune-docker`.
+  - Nettoyage disque macOS (scripts utilisateur + 7 cibles approuvées : `~/.ollama/models`, `~/.git`, `~/.lmstudio`, `~/.venv-vllm-metal`, `~/.npm`, `~/.minikube`, `runs/`) : espace libre porté de **`9,8 GiB` à `35 GiB`** (`+25,2 GiB`).
+- **Runs Kaggle AI (`harness-ab-test`, `google/gemini-3.8-flash`, `PLE_Hybrid_Harness` seul, zéro *grader-in-the-loop*)** :
+  - **Run `41fc32a2` (`a8e4fb4`, `$0.97`)** :
+    - `mv-conveyance-study` : `combined_score=0.00813`, `register_rows=42/0 wrong`, `recall=0.333`, `19` appels (`14` P1 / `5` P2) — circuits `C04`/`C06` absents (`0.0`).
+    - `wind-diaphragm-shear` : `ERROR` appel `14` (`ResponseParsingError` dans l'adaptateur `kbench`).
+  - **Correctifs (`e8acf94`, `85 passed, 2 skipped`)** :
+    - Plafonnement par défaut `phase1_max_calls=6` dans [`harness.py`](../harness.py) et [`serve.py`](../serve.py) (`PHASE1_MAX_CALLS`).
+    - Renforcement de `_check_template_parity()` dans [`src/ple_hybrid_harness.py`](../src/ple_hybrid_harness.py) (complétude des lignes pré-remplies colonne A + préservation des formules vivantes par onglet).
+    - Retry borné (`3` tentatives) sur `ResponseParsingError` dans la Cellule 19 (`3A-1`) Kaggle uniquement.
+  - **Run `695d1848` (`e8acf94`, `$4.54` ; cumul du jour `$5.51 / $10.00`, `$4.49` restant)** :
+    - **`mv-conveyance-study` — Nouveau record `gemini-3.8-flash`** : **`combined_score=0.01918`** (`2,0×` la baseline `0.00963`, `+5,3 %` vs MoE 15 déc. `0.01822`), `reward.txt=0.1191`, `mean_p=0.3087`, **`5/5` circuits parsés (`P=1`)**, `register_rows=35/0 wrong`, **`register_recall_hard=0.3846`**, **`findings_found=4/7`** (`S11,S12,S15,S16`), **`38` appels (`6` P1 / `32` P2, `-48 %` vs `73`)**, `386,3 s`, `submission.zip=26,1 Ko`.
+    - `wind-diaphragm-shear` : 3 retries `[ADAPTER_RETRY] ResponseParsingError` récupérés (progression appel `14` → `29`, `567,5 s`), puis arrêt sur `write_workspace_file` de `22 135` caractères (troncature JSON propre au schéma strict `kbench`, non reproduite sur les appels d'outils OpenAI natifs de `serve.py`).
+- **Reprise demain** :
+  - Pré-vol Lot 3B local (`kit/model_proxy/start.sh` Vertex AI + `local.env`) et lancement du **Jour 1 (`structural`, 4 tâches)** sur ce macOS (`35 GiB` libres).
