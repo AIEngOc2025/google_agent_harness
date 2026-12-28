@@ -64,8 +64,7 @@ update_notebook_text.py
 writeup_submission.md
 
 # Exclusions soumission PLE (< 1 GiB)
-# Retirer 'artifacts/' une fois les 29 tâches dev exportées via eval/run.py --split all (Lot 3)
-artifacts/
+# artifacts/ est suivi dans Git et sera peuplé par eval/run.py --split all (Lot 3B)
 runs/
 data/
 baseline_agent_harness/
