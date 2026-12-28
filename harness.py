@@ -4,7 +4,9 @@ import os
 import re
 import sys
 import json
+import shlex
 import time
+import uuid
 import asyncio
 import base64
 import inspect
@@ -68,6 +70,27 @@ TOOL_FUNCTIONS: Dict[str, Callable[..., Any]] = {
 def get_openai_tools_schema() -> List[Dict[str, Any]]:
     """Définit le schéma Function Calling pour taskbridge et src/tools.py."""
     return [
+        {
+            "type": "function",
+            "function": {
+                "name": "bash",
+                "description": (
+                    "Exécute une commande shell bash dans le conteneur de la tâche "
+                    "(limite 120 s par défaut) et retourne code de sortie et sortie texte."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string", "description": "Commande shell bash"},
+                        "timeout_sec": {
+                            "type": "integer",
+                            "description": "Délai maximal en secondes (défaut: 120)",
+                        },
+                    },
+                    "required": ["command"],
+                },
+            },
+        },
         {
             "type": "function",
             "function": {
@@ -462,15 +485,128 @@ def _build_multimodal_user_message(images: List[Dict[str, Any]]) -> Dict[str, An
     return {"role": "user", "content": parts}
 
 
+async def _discover_mcp_tools(
+    session: Any,
+) -> tuple[List[Dict[str, Any]], Dict[str, tuple[Any, str]]]:
+    """
+    @definition : Découvre les outils exposés par les serveurs MCP de taskbridge.Session via Session.http.
+    @args/params : session (Any) - session RPC portant mcp_servers et http().
+    @return : tuple - (schémas OpenAI des outils MCP, registre nom_sanitizé -> (MCPClient, nom_original)).
+    """
+    servers = getattr(session, "mcp_servers", None) or []
+    if not servers or not hasattr(session, "http"):
+        return ([], {})
+
+    openai_tools: List[Dict[str, Any]] = []
+    registry: Dict[str, tuple[Any, str]] = {}
+    for sidx, srv in enumerate(servers):
+        if not isinstance(srv, dict):
+            continue
+        url = srv.get("url")
+        if not isinstance(url, str) or not url:
+            continue
+        srv_label = re.sub(
+            r"[^a-zA-Z0-9_-]+", "_", str(srv.get("name") or f"srv{sidx}")
+        ).strip("_") or f"srv{sidx}"
+        try:
+            mcp_client = taskbridge.MCPClient(session, url)
+            await mcp_client.initialize()
+            listed = await mcp_client.list_tools()
+        except Exception:
+            continue
+        for t in listed:
+            orig_name = str(t.get("name") or "").strip()
+            if not orig_name:
+                continue
+            safe_tool = re.sub(r"[^a-zA-Z0-9_-]+", "_", orig_name).strip("_") or "tool"
+            fn_name = f"mcp__{srv_label}__{safe_tool}"[:64]
+            suffix = 2
+            base_fn = fn_name
+            while fn_name in registry:
+                tail = f"_{suffix}"
+                fn_name = f"{base_fn[: 64 - len(tail)]}{tail}"
+                suffix += 1
+            schema = t.get("inputSchema")
+            if not isinstance(schema, dict) or schema.get("type") != "object":
+                schema = {"type": "object", "properties": {}}
+            openai_tools.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": fn_name,
+                        "description": str(t.get("description") or f"MCP tool {orig_name} on {srv_label}"),
+                        "parameters": schema,
+                    },
+                }
+            )
+            registry[fn_name] = (mcp_client, orig_name)
+    return (openai_tools, registry)
+
+
+def _resolve_max_context_chars() -> int:
+    """
+    @definition : Calcule le plafond de caractères du contexte depuis PLE_MAX_CONTEXT_CHARS ou COMPACT_AT_TOKENS.
+    @args/params : Aucun (variables d'environnement).
+    @return : int - nombre maximal de caractères conservés avant compaction.
+    """
+    env_chars = os.environ.get("PLE_MAX_CONTEXT_CHARS")
+    if env_chars:
+        return max(10000, int(env_chars))
+    compact_tokens = os.environ.get("COMPACT_AT_TOKENS")
+    if compact_tokens:
+        # Conversion prudente (~4 caractères/token) si COMPACT_AT_TOKENS est fourni via submission.yaml
+        return max(20000, int(compact_tokens) * 4)
+    return 65000
+
+
+async def _forward_usage(session: Any, model: str, resp: Any) -> None:
+    """
+    @definition : Transmet la consommation de tokens à l'évaluateur taskbridge si disponible.
+    @args/params : session (Any), model (str), resp (Any) - réponse OpenAI.
+    @return : None.
+    """
+    if not hasattr(session, "usage"):
+        return
+    usage = getattr(resp, "usage", None)
+    if usage is None:
+        return
+    in_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
+    out_tok = int(getattr(usage, "completion_tokens", 0) or 0)
+    try:
+        await session.usage(model=model, input_tokens=in_tok, output_tokens=out_tok)
+    except Exception:
+        pass
+
+
+def _is_session_stopping(session: Any) -> bool:
+    """
+    @definition : Détecte si la session taskbridge est annulée ou proche de son échéance.
+    @args/params : session (Any) - session RPC éventuelle.
+    @return : bool - True si la boucle doit se clôturer proprement.
+    """
+    cancelled_ev = getattr(session, "cancelled", None)
+    if cancelled_ev is not None and hasattr(cancelled_ev, "is_set") and cancelled_ev.is_set():
+        return True
+    if hasattr(session, "time_left"):
+        try:
+            remaining = session.time_left()
+            if remaining is not None and remaining <= 30:
+                return True
+        except Exception:
+            pass
+    return False
+
+
 async def run_tool(
     session: Any,
     name: str,
     raw_arguments: str,
     work_dir: Optional[Path] = None,
     image_sink: Optional[List[Dict[str, Any]]] = None,
+    mcp_registry: Optional[Dict[str, tuple[Any, str]]] = None,
 ) -> str:
     """
-    Exécute un outil (natif taskbridge ou src/tools.py) et retourne toujours une chaîne,
+    Exécute un outil (natif taskbridge, MCP distant ou src/tools.py) et retourne toujours une chaîne,
     préfixée par 'Tool error:' en cas d'exception ou d'arguments invalides.
     """
     try:
@@ -481,8 +617,43 @@ async def run_tool(
         return f"Tool error: invalid JSON arguments ({exc})."
 
     base_dir = Path(work_dir) if work_dir else Path(getattr(session, "workdir", None) or os.getcwd())
+    is_remote = (not base_dir.exists()) and hasattr(session, "exec")
 
-    # 1. Outils natifs du protocole taskbridge (read_file / write_file / bash)
+    # 0. Outils MCP découverts dynamiquement sur la session taskbridge
+    if mcp_registry and name in mcp_registry:
+        mcp_client, orig_name = mcp_registry[name]
+        try:
+            res = await mcp_client.call_tool(orig_name, args)
+            return json.dumps(res, ensure_ascii=False)[:30000]
+        except Exception as exc:
+            return f"Tool error: MCP '{orig_name}' failed ({exc})"
+
+    # 0b. Outil shell bash (routé vers session.exec en mode 2-conteneurs)
+    if name == "bash":
+        command = args.get("command")
+        if not command or not isinstance(command, str):
+            return "Tool error: 'command' is required."
+        timeout_sec = int(args.get("timeout_sec", 120) or 120)
+        try:
+            if hasattr(session, "exec"):
+                res = await session.exec(command, timeout_sec=timeout_sec)
+                return json.dumps(res, ensure_ascii=False)[:30000]
+            proc = subprocess.run(
+                ["bash", "-c", command],
+                cwd=str(base_dir) if base_dir.exists() else None,
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+            )
+            combined = (proc.stdout or "") + (proc.stderr or "")
+            return json.dumps(
+                {"exit_code": proc.returncode, "output": combined[:25000], "timed_out": False},
+                ensure_ascii=False,
+            )
+        except Exception as exc:
+            return f"Tool error: {exc}"
+
+    # 1. Outils natifs du protocole taskbridge (read_file / write_file)
     if name == "read_file":
         rel_path = args.get("path")
         if not rel_path:
@@ -549,7 +720,112 @@ async def run_tool(
         except Exception as exc:
             return f"Tool error: {exc}"
 
-    # 2. Outils spécialisés de src/tools.py
+    # 2. Routage distant 2-conteneurs lorsque le workspace n'existe pas localement
+    if is_remote:
+        try:
+            if name == "list_workspace_files":
+                rel_base = str(args.get("base_dir", ".") or ".")
+                cmd = f"find {shlex.quote(rel_base)} -maxdepth 4 -type f 2>/dev/null | sort | head -n 500"
+                res = await session.exec(cmd, timeout_sec=60)
+                files = [
+                    line.lstrip("./") if line.startswith("./") else line
+                    for line in (res.get("output") or "").splitlines()
+                    if line.strip()
+                ]
+                return json.dumps(files, ensure_ascii=False)[:12000]
+            if name == "read_workspace_file":
+                rel_p = args.get("file_path") or args.get("path")
+                if not rel_p or not hasattr(session, "read_file"):
+                    return "Tool error: 'file_path' is required."
+                raw_bytes = await session.read_file(rel_p)
+                if isinstance(raw_bytes, dict) and "content_b64" in raw_bytes:
+                    raw_bytes = base64.b64decode(raw_bytes["content_b64"])
+                suffix = Path(rel_p).suffix.lower()
+                if suffix in IMAGE_EXTENSIONS:
+                    tmp_path = None
+                    try:
+                        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp_f:
+                            tmp_f.write(raw_bytes)
+                            tmp_path = Path(tmp_f.name)
+                        img_res = inspect_image(str(tmp_path))
+                        if img_res.get("__ple_image__") is True:
+                            img_res["file_name"] = Path(rel_p).name
+                            img_res["file_path"] = rel_p
+                            return _format_image_tool_summary(img_res, image_sink)
+                        return json.dumps(img_res, ensure_ascii=False)
+                    finally:
+                        if tmp_path is not None:
+                            tmp_path.unlink(missing_ok=True)
+                text = raw_bytes.decode("utf-8", errors="replace") if isinstance(raw_bytes, bytes) else str(raw_bytes)
+                max_lines = args.get("max_lines")
+                if isinstance(max_lines, int) and max_lines > 0:
+                    text = "\n".join(text.splitlines()[:max_lines])
+                return text[:12000]
+            if name == "write_workspace_file":
+                rel_p = args.get("file_path") or args.get("path")
+                content = args.get("content", "")
+                if not rel_p or not hasattr(session, "write_file"):
+                    return "Tool error: 'file_path' is required."
+                written = await session.write_file(rel_p, content)
+                return f"Wrote {rel_p} ({written} bytes)."
+            if name == "execute_python_code":
+                code = args.get("code", "")
+                if not isinstance(code, str) or not code:
+                    return "Tool error: 'code' is required."
+                timeout_sec = int(args.get("timeout_seconds", 120) or 120)
+                b64 = base64.b64encode(code.encode("utf-8")).decode("ascii")
+                if len(b64) <= 32000:
+                    cmd = (
+                        "python3 -c \"import base64; "
+                        f"exec(compile(base64.b64decode('{b64}').decode('utf-8'), '<agent>', 'exec'))\""
+                    )
+                    res = await session.exec(cmd, timeout_sec=timeout_sec)
+                else:
+                    tmp_remote = f"/tmp/_ple_run_{uuid.uuid4().hex[:12]}.py"
+                    await session.write_file(tmp_remote, code)
+                    res = await session.exec(
+                        f"python3 {shlex.quote(tmp_remote)}; rc=$?; rm -f {shlex.quote(tmp_remote)}; exit $rc",
+                        timeout_sec=timeout_sec,
+                    )
+                return json.dumps(
+                    {
+                        "exit_code": res.get("exit_code", 0),
+                        "output": str(res.get("output") or "")[:12000],
+                        "timed_out": bool(res.get("timed_out", False)),
+                    },
+                    ensure_ascii=False,
+                )
+            if name in {"extract_pdf_cascade", "inspect_image"} and hasattr(session, "read_file"):
+                rel_p = args.get("file_path") or args.get("path")
+                if not rel_p:
+                    return "Tool error: 'file_path' is required."
+                raw_bytes = await session.read_file(rel_p)
+                if isinstance(raw_bytes, dict) and "content_b64" in raw_bytes:
+                    raw_bytes = base64.b64decode(raw_bytes["content_b64"])
+                suffix = Path(rel_p).suffix.lower() or (".pdf" if name == "extract_pdf_cascade" else ".png")
+                tmp_path = None
+                try:
+                    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp_f:
+                        tmp_f.write(raw_bytes)
+                        tmp_path = Path(tmp_f.name)
+                    local_args = dict(args)
+                    local_args["file_path"] = str(tmp_path)
+                    func_remote = TOOL_FUNCTIONS[name]
+                    sig = inspect.signature(func_remote)
+                    valid_args = {k: v for k, v in local_args.items() if k in sig.parameters}
+                    res = func_remote(**valid_args)
+                    if isinstance(res, dict) and res.get("__ple_image__") is True:
+                        res["file_name"] = Path(rel_p).name
+                        res["file_path"] = rel_p
+                        return _format_image_tool_summary(res, image_sink)
+                    return json.dumps(res, ensure_ascii=False)[:12000]
+                finally:
+                    if tmp_path is not None:
+                        tmp_path.unlink(missing_ok=True)
+        except Exception as exc:
+            return f"Tool error: {exc}"
+
+    # 3. Outils spécialisés de src/tools.py (mode local)
     func = TOOL_FUNCTIONS.get(name)
     if func is None:
         return f"Tool error: unknown tool '{name}'."
@@ -781,6 +1057,7 @@ Avant de conclure, assure-toi que tous les livrables demandés ont été génér
 
 
 EXPLORATION_TOOL_NAMES = {
+    "bash",
     "read_file",
     "list_workspace_files",
     "read_workspace_file",
@@ -1107,25 +1384,45 @@ async def run_bi_model_agent(
     if not local_exists:
         config.SCRATCH_DIR = Path(tempfile.mkdtemp(prefix="ple_scratch_"))
     config.SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
-    # Mémoire de travail intra-tâche isolée par workspace
-    memory = WorkingMemory(work_dir)
+    # Mémoire de travail isolée (dans /tmp si conteneur serve en lecture seule)
+    memory = WorkingMemory(work_dir if local_exists else config.SCRATCH_DIR)
     memory.load()
 
     indexer = DocumentMetadataIndexer(config.ENVIRONMENT_DIR)
     project_index = (
         indexer.build_index() if local_exists else {"total_files": 0, "files": []}
     )
+    if not local_exists and hasattr(session, "exec"):
+        # Découverte distante des fichiers du conteneur tâche (mode 2-conteneurs)
+        try:
+            find_res = await session.exec(
+                "find . -maxdepth 4 -type f 2>/dev/null | sed 's|^\\./||' | sort | head -n 500",
+                timeout_sec=60,
+            )
+            remote_paths = [
+                ln.strip()
+                for ln in (find_res.get("output") or "").splitlines()
+                if ln.strip()
+            ]
+            project_index = {
+                "total_files": len(remote_paths),
+                "files": [{"rel_path": p} for p in remote_paths],
+            }
+        except Exception:
+            pass
     initial_files = {f["rel_path"] for f in project_index.get("files", [])}
     rel_paths = [f["rel_path"] for f in project_index.get("files", [])]
     verifier = HardConstraintGateVerifier(config.SCRATCH_DIR)
     packager = DeliverablePackager(config.OUTPUT_DIR, initial_files)
     hooks = build_default_hooks(packager, verifier, config.SCRATCH_DIR)
-    max_context_chars = int(os.environ.get("PLE_MAX_CONTEXT_CHARS", "65000"))
+    max_context_chars = _resolve_max_context_chars()
 
-    all_tools = get_openai_tools_schema()
-    phase1_tools = [
-        t for t in all_tools if t["function"]["name"] in EXPLORATION_TOOL_NAMES
-    ]
+    mcp_tools, mcp_registry = await _discover_mcp_tools(session)
+    all_tools = (get_openai_tools_schema() + mcp_tools)[:128]
+    phase1_tools = (
+        [t for t in get_openai_tools_schema() if t["function"]["name"] in EXPLORATION_TOOL_NAMES]
+        + mcp_tools
+    )[:128]
 
     # Précharger automatiquement docs/ifc_contract.md si présent et compact (<= 12 Ko)
     contract_preload = (
@@ -1205,6 +1502,15 @@ async def run_bi_model_agent(
     phase1_calls = 0
     exploration_summary = ""
     for _ in range(p1_cap):
+        if _is_session_stopping(session):
+            return {
+                "final_message": getattr(session, "final_message", "") or exploration_summary or "Task stopped before completion.",
+                "discipline": "general",
+                "skill_name": "",
+                "moe_experts": [],
+                "phase1_calls": phase1_calls,
+                "phase2_calls": 0,
+            }
         if (time.time() - start_time) >= budget_sec:
             raise AgentError("Maximum execution time budget exceeded.")
         phase1_calls += 1
@@ -1217,6 +1523,7 @@ async def run_bi_model_agent(
             tool_choice="auto",
             max_tokens=max_output_tokens,
         )
+        await _forward_usage(session, exploration_model, resp)
         msg = resp.choices[0].message
         t_calls = getattr(msg, "tool_calls", None)
         content = getattr(msg, "content", None)
@@ -1257,6 +1564,7 @@ async def run_bi_model_agent(
                     tc_args,
                     work_dir=work_dir,
                     image_sink=p1_images,
+                    mcp_registry=mcp_registry,
                 )
                 # Enregistrement des fichiers inspectés en Phase 1 dans WorkingMemory
                 try:
@@ -1314,8 +1622,25 @@ async def run_bi_model_agent(
 
     phase2_calls = 0
     consecutive_gate_rejections = 0
+    last_non_empty_content = ""
     remaining_calls = max(1, max_calls - phase1_calls)
     for _ in range(remaining_calls):
+        if _is_session_stopping(session):
+            memory.set_fact("phase2_calls", phase2_calls)
+            memory.save()
+            return {
+                "final_message": (
+                    last_non_empty_content
+                    or getattr(session, "final_message", "")
+                    or exploration_summary
+                    or "Task stopped before completion."
+                ),
+                "discipline": routed["discipline"],
+                "skill_name": routed["skill_name"],
+                "moe_experts": routed.get("moe_experts", []),
+                "phase1_calls": phase1_calls,
+                "phase2_calls": phase2_calls,
+            }
         if (time.time() - start_time) >= budget_sec:
             raise AgentError("Maximum execution time budget exceeded.")
         phase2_calls += 1
@@ -1328,10 +1653,13 @@ async def run_bi_model_agent(
             tool_choice="auto",
             max_tokens=max_output_tokens,
         )
+        await _forward_usage(session, effective_reasoning_model, resp)
         choice = resp.choices[0]
         msg = choice.message
         t_calls = getattr(msg, "tool_calls", None)
         content = getattr(msg, "content", None)
+        if content is not None and str(content).strip():
+            last_non_empty_content = str(content).strip()
 
         rec = {"role": "assistant"}
         if content is not None and str(content).strip():
@@ -1372,6 +1700,7 @@ async def run_bi_model_agent(
                     tc_args,
                     work_dir=work_dir,
                     image_sink=p2_images,
+                    mcp_registry=mcp_registry,
                 )
                 # Hook post_tool : audit immédiat des livrables écrits sans attendre finish
                 if local_exists and config.STRICT_SAFETY_GATE_G:

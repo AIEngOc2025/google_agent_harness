@@ -1,5 +1,6 @@
 # Environnements virtuels
 .venv/
+adk-ple-harness/.venv/
 venv/
 ENV/
 /.env
@@ -18,18 +19,54 @@ rapport_technique_livrable.txt
 .DS_Store
 Thumbs.db
 
-# Competition kit clone
+# Competition kit clone et outils locaux d'évaluation (non embarqués dans le bundle)
 competition_kit/
 env.txt
-
+eval/
+kit/
+docs/
+graphics/
+chrome-profile/
+weather-assistant/
+git_test/
+kaggle_pull/
+kernel/
+plans/
+.github/
+.licenses/
+Dockerfile
+COMPETITION.md
+POC_bis.md
+README.md
+bad_schema.sql
+evaluation_POC.md
+evaluation_stage1.md
+executed_notebook.ipynb
+google-agent-harness-dev-benchmark.ipynb
+harness-ab-test-output.ipynb
+kaggle_secrets.py
+mise-a-jour-ab-test.md
+models_api.md
+my_script.py
+notebooks/google-agent-harness-dev.ipynb
+notebooks/harness-ab-test/
+notebooks/kaggle_eda.ipynb
+notebooks/kernel-metadata.json
+notebooks/starter_notebook.ipynb
+product.json
+product_model.py
+strategie_ple_kaggle.md
+summary_task1.md
+summary_task2.md
+tree.md
+update_notebook.py
+update_notebook_text.py
+writeup_submission.md
 
 # Exclusions soumission PLE (< 1 GiB)
+# Retirer 'artifacts/' une fois les 29 tâches dev exportées via eval/run.py --split all (Lot 3)
 artifacts/
 runs/
 data/
 baseline_agent_harness/
-competition_kit/
-.venv/
-__pycache__/
-*.pyc
 *.whl
