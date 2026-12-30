@@ -1040,3 +1040,44 @@ variantes.
     - `wind-diaphragm-shear` : 3 retries `[ADAPTER_RETRY] ResponseParsingError` récupérés (progression appel `14` → `29`, `567,5 s`), puis arrêt sur `write_workspace_file` de `22 135` caractères (troncature JSON propre au schéma strict `kbench`, non reproduite sur les appels d'outils OpenAI natifs de `serve.py`).
 - **Reprise demain** :
   - Pré-vol Lot 3B local (`kit/model_proxy/start.sh` Vertex AI + `local.env`) et lancement du **Jour 1 (`structural`, 4 tâches)** sur ce macOS (`35 GiB` libres).
+
+---
+
+# Note quotidienne – 29 décembre 2026
+
+## Pré-vol Lot 3B local (`$0.00` Free Tier) & Jour 1 (`structural`, `4/4`)
+
+- **Pré-vol local** : `37 GiB` libres, Docker `29.7.2` (`8` CPUs, `11,67 GiB` RAM), Harbor `0.20.0`, `HF_TOKEN` dans `.env`, `e4ecee2`.
+- **Contournement sans frais (absence de Vertex AI activé)** :
+  - Déploiement hors dépôt de `scratch/local_gemini_proxy.py` + `scratch/proxy_lot3b.env` mappant `gemini-3.8-flash` et `claude-opus-5-5-judge` vers **`gemini-3.5-flash-lite` Free Tier (`$0.00`)** avec retry borné sur `503`/`429` RPM et fail-fast sur quota journalier.
+  - `[PREFLIGHT PASS] Ready to run.` (`HEALTH: 200`).
+- **Pilote `wind-diaphragm-shear` (`checks`)** : **`0.053968`** (`ok`, `733 s`, `2 903 339` in / `24 852` out tokens, **`+52 %`** vs `0.0355` Kaggle `gemini-3.8-flash` du 15 déc.). Note technique : `eval/run.py` interdit `--out` dans le dépôt soumis — sorties placées dans `scratch/lot3b-*`.
+- **Suite Jour 1 (`structural`, 4/4 mesurées, moyenne `0.0716`, `3 ok / 1 empty`)** :
+  - **`roof-deck-design`** (`checks`) : **`0.157143`** (`ok`, `884 s`, `2,78 M` in / `24,1 k` out).
+  - **`eor-review-corrections`** (`checks-judge`) : **`0.075294`** (`ok`, `1 277 s`, `3,75 M` in / `45,1 k` out).
+  - `seismic-diaphragm-shear` (`checks`) : `0.000` (`harness: NonZeroAgentExitCodeError`, `3 028 s`, `11,67 M` in / `24,2 k` out, `empty` — `AgentError: Bi-model agent exceeded call budget (150)`).
+- **État fin de journée** : proxy arrêté, `docker image prune -f`, **`26 GiB` libres**, `harness.tree` gelé (`7d42db63b087...`), `runs/lot3b_state.json` à **`4/29`**.
+
+---
+
+# Note quotidienne – 30 décembre 2026
+
+## Jour 2 (`mechanical`, `7/7 ok`) & arrêt quota `500 req/j` sur Jour 3 (`electrical`)
+
+- **Batch 2A — `4` tâches `checks` (`54 min`, moyenne `0.0664`, `$0.00`)** :
+  - **`heat-rejection-life-cycle-cost`** : **`0.157143`** (`ok`, `807 s`, `3,14 M` in / `20,1 k` out).
+  - **`cooling-water-flush-plan`** : **`0.108333`** (`ok`, `1 949 s`, `7,01 M` in / `53,7 k` out).
+  - `data-hall-mep-routing` : `0.000` (`ok`, `158 s`, `407 k` in / `12,7 k` out, `1.0 MiB`).
+  - `data-hall-mep-routing-offset` : `0.000` (`ok`, `197 s`, `338 k` in / `6,4 k` out, `1.0 MiB`).
+- **Batch 2B — `3` tâches `rubric` (dont 2 mondes MCP, `$0.00`)** :
+  - **`fire-test-validation-memo`** : **`1.000`** (`ok`, `457 s`, `1,78 M` in / `14,3 k` out).
+  - **`fire-solve-convergence`** (MCP, `5` f.) : **`1.000`** (`ok`, `864 s`, `3,27 M` in / `21,5 k` out).
+  - **`les-mesh-resolution`** (MCP, `2` f.) : **`0.219512`** (`ok`, `662 s`, `2,03 M` in / `13,9 k` out).
+  - *(Note : les tâches `rubric` locales sont jugées par l'alias gratuit `gemini-3.5-flash-lite` ; le serveur officiel Stage 1 réévaluera `artifacts/` avec Claude Opus 5.5.)*
+- **Bilan Jour 2 (`mechanical`)** : **`7/7 ok`**, moyenne **`0.355`**, **`11/29`** mesurées (`10 ok / 1 empty` dans `artifacts/`). Purge Docker complète (`25,91 GB` de *build cache* libérés → `34–35 GiB` libres).
+- **Tentative Jour 3 (`electrical`, Batch 3A l'après-midi)** :
+  - Plafond gratuit **`500` requêtes/jour** sur `gemini-3.5-flash-lite` (`GenerateRequestsPerDayPerProjectPerModel-FreeTier`) atteint en fin de `mv-conveyance-study` (`2 313 s`, `4,94 M` in / `20,9 k` out, dossier partiel `0.3 MiB`).
+  - Coupure fail-fast immédiate (`_is_daily_quota_error`) sur `data-hall-device-takeoff` (`35 s`), `division-26-specifications` (`23 s`) et `lv-cable-sizing` (`20 s`).
+  - Proxy arrêté, **Batch 3B non lancé**, Docker purgé (`3,72 GB` libérés → **`29 GiB` libres**).
+  - `runs/lot3b_state.json` volontairement conservé à **`11/29`** (`structural 4/4 done`, `mechanical 7/7 done`, `electrical 0/9 pending`, `civil 0/9 pending`).
+- **Reprise demain (après `09h00` CET, reset quota)** : relancer **Jour 3 (`electrical` : Batch 3A puis Batch 3B)**.

@@ -887,3 +887,41 @@ contrôleur et du vérificateur reste donc non démontrée.
 - **Note `wind-diaphragm-shear` (adaptateur Kaggle `kbench`)** : `ERROR` appel `14` (`41fc32a2`) → appel `29` (`695d1848`, 3 retries `ResponseParsingError` réussis, `567,5 s`) avant troncature JSON sur un script `solve.py` de `22 135` caractères (`write_workspace_file`). Limite spécifique au schéma JSON strict de `kbench.llm.prompt` sous `MAX_OUTPUT_TOKENS=8192` (non présente dans les appels d'outils OpenAI natifs de `serve.py`).
 - **Quota Kaggle AI du 28 déc.** : `$5.51 / $10.00` quotidien (`$4.49` restant), `$5.51 / $100.00` mensuel.
 - **Prochaine étape** : démarrer le pré-vol Lot 3B local (`kit/model_proxy/start.sh` Vertex AI + `local.env`) puis exécuter **Jour 1 (`structural`, 4 tâches)** via `scripts/run_lot3b_by_discipline.py`.
+
+---
+
+## Addendum technique — 29–30 décembre 2026
+
+### Lot 3B local (`eval/run.py`, Docker 2-conteneurs, `$0.00` via `gemini-3.5-flash-lite`)
+
+- **Protocole & proxy sans frais** :
+  - Absence de projet Vertex AI activé → proxy local hors dépôt (`scratch/local_gemini_proxy.py` + `scratch/proxy_lot3b.env`) exposant `gemini-3.8-flash` et `claude-opus-5-5-judge` vers **`gemini-3.5-flash-lite` Free Tier** (`$0.00`, plafond **`500 req/jour`**, retry borné `503`/`429` RPM et fail-fast `PerDay`).
+  - Révision du dataset Hugging Face téléchargée par `eval/run.py` : `a10b6d1b56534e2b029615b9df903e13d0a20ad7` (`--split all`).
+  - **Avertissement méthodologique** : les scores `rubric` / `checks-judge` ci-dessous sont jugés localement par l'alias gratuit `gemini-3.5-flash-lite`. Le serveur officiel Stage 1 réévaluera les fichiers committés dans `artifacts/` avec Claude Opus 5.5, et l'Étape 2 exécutera le harnais sur le vrai `google-cloud/gemini-3.8-flash`.
+  - **`harness.tree` lors des exécutions** : `7d42db63b087e727ce2bf03933e426e03e8bd6ebeae48812e147529e048f5205` (code du harnais inchangé). Note : `eval/run.py` refuse `--out` à l'intérieur du dépôt soumis — sorties placées dans `scratch/lot3b-*`.
+
+### Tableau consolidé des 11 tâches complétées (`Jours 1 & 2`)
+
+| Jour | Spécialité | Tâche | Mode | Score | Statut | Durée | Tokens (`in` / `out`) | `artifacts/` |
+|---:|---|---|---|---:|---|---:|---:|---|
+| 1 | `structural` | `roof-deck-design` | `checks` | **`0.157143`** | `ok` | `884 s` | `2 782 466` / `24 143` | `ok` (`1` f., `0.3 MiB`) |
+| 1 | `structural` | `eor-review-corrections` | `checks-judge` | **`0.075294`** | `ok` | `1 277 s` | `3 753 170` / `45 075` | `ok` (`1` f., `0.3 MiB`) |
+| 1 | `structural` | `wind-diaphragm-shear` | `checks` | **`0.053968`** | `ok` | `733 s` | `2 903 339` / `24 852` | `ok` (`1` f., `0.3 MiB`) |
+| 1 | `structural` | `seismic-diaphragm-shear` | `checks` | `0.000` | `NonZeroAgentExitCodeError` | `3 028 s` | `11 667 902` / `24 155` | `empty` *(plafond 150 appels)* |
+| 2 | `mechanical` | `fire-solve-convergence` | `rubric` (MCP) | **`1.000`** | `ok` | `864 s` | `3 268 674` / `21 542` | `ok` (`5` f., `0.5 MiB`) |
+| 2 | `mechanical` | `fire-test-validation-memo` | `rubric` | **`1.000`** | `ok` | `457 s` | `1 776 853` / `14 308` | `ok` (`1` f., `0.3 MiB`) |
+| 2 | `mechanical` | `les-mesh-resolution` | `rubric` (MCP) | **`0.219512`** | `ok` | `662 s` | `2 029 035` / `13 878` | `ok` (`2` f., `0.3 MiB`) |
+| 2 | `mechanical` | `heat-rejection-life-cycle-cost` | `checks` | **`0.157143`** | `ok` | `807 s` | `3 139 507` / `20 135` | `ok` (`1` f., `0.4 MiB`) |
+| 2 | `mechanical` | `cooling-water-flush-plan` | `checks` | **`0.108333`** | `ok` | `1 949 s` | `7 009 125` / `53 709` | `ok` (`1` f., `0.7 MiB`) |
+| 2 | `mechanical` | `data-hall-mep-routing` | `checks` | `0.000` | `ok` | `158 s` | `406 731` / `12 710` | `ok` (`1` f., `1.0 MiB`) |
+| 2 | `mechanical` | `data-hall-mep-routing-offset` | `checks` | `0.000` | `ok` | `197 s` | `337 661` / `6 382` | `ok` (`1` f., `1.0 MiB`) |
+
+- **Moyennes par spécialité** :
+  - **Jour 1 — `structural` (`4/4`)** : **`0.0716`** (`3 ok / 1 empty`). `seismic-diaphragm-shear` a atteint `AgentError: Bi-model agent exceeded call budget (150)` sans produire de livrable.
+  - **Jour 2 — `mechanical` (`7/7`)** : **`0.355`** (`7/7 ok`). Tous les livrables *world* MCP (`fire-solve-convergence`, `les-mesh-resolution`) ont été capturés proprement.
+
+### Observations d'exploitation (quota & disque)
+
+- **Arrêt quota Jour 3 (`electrical`, Batch 3A)** : le plafond gratuit de **`500 req/jour`** (`GenerateRequestsPerDayPerProjectPerModel-FreeTier`) a été atteint sur `mv-conveyance-study` (`2 313 s`, `4 939 813` in / `20 907` out, dossier partiel `0.3 MiB`), après la consommation de la journée sur `mechanical`. Le fail-fast `_is_daily_quota_error` a ensuite stoppé `data-hall-device-takeoff` (`35 s`), `division-26-specifications` (`23 s`) et `lv-cable-sizing` (`20 s`). `runs/lot3b_state.json` reste à **`11/29`** (`electrical 0/9 pending`, `civil 0/9 pending`) pour relance propre demain après **`09h00` CET**.
+- **Gestion disque Docker** : les images *world* MCP ont porté le *build cache* Docker à **`25,91 GB`** (tombant à `5,6 GiB` libres en fin de Jour 2). Exécuter systématiquement `docker image prune -a -f && docker builder prune -a -f` entre les lots maintient **`29–35 GiB` libres**.
+- **Prochaine étape** : relancer **Jour 3 (`electrical` : Batch 3A puis Batch 3B)** après reset du quota quotidien, puis **Jour 4 (`civil`, 9 tâches)** avant de commiter `artifacts/` complet et régénérer `fig2_score_vs_tokens.png` via `--metrics-csv runs/lot3b_metrics.csv`.
